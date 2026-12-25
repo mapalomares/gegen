@@ -23,10 +23,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from . import db
+from . import auth, db
 from .db import Drawing, Event, Match, Player, Shot, engine
 
 app = FastAPI(title="gegen")
+auth.install(app)
 db.init()
 _match_mutation_lock = threading.RLock()
 

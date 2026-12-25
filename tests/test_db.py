@@ -115,7 +115,7 @@ def test_migrates_existing_players_to_full_match_intervals():
             db.engine = old_engine
 
 
-def test_half_time_excludes_stats_without_deleting_events_and_is_reversible(tmp_path, monkeypatch):
+def test_half_time_excludes_stats_without_deleting_events_and_is_reversible(tmp_path, monkeypatch, authenticated_client):
     from gegen import api, export
 
     run = tmp_path / "run"
@@ -137,8 +137,7 @@ def test_half_time_excludes_stats_without_deleting_events_and_is_reversible(tmp_
     api.set_halftime_marker(mid, "first-end", api.HalftimeEdit(t=1.0))
     assert len(api.events(mid)) == 2  # one marker alone must not exclude anything
     api.set_halftime_marker(mid, "second-start", api.HalftimeEdit(t=2.0))
-    from fastapi.testclient import TestClient
-    client = TestClient(api.app)
+    client = authenticated_client
     assert [event["t"] for event in client.get(f"/api/matches/{mid}/events").json()] == [2.0]
     assert [event["t"] for event in client.get(f"/api/matches/{mid}/events?include_break=true").json()] == [1.0, 2.0]
     assert [event["t"] for event in client.get(f"/api/matches/{mid}/events?include_break=true&kind=pass").json()] == [1.0]

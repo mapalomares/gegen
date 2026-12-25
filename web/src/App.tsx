@@ -17,7 +17,7 @@ import ActaPanel from './ActaPanel'
 import EventsPanel from './EventsPanel'
 
 const route = () => Number(location.hash.match(/^#\/match\/(\d+)/)?.[1]) || null
-export default function App() {
+export default function App({ onLogout }: { onLogout?: () => void }) {
   const [matchId, setMatchId] = useState(route)
   const [labelling, setLabelling] = useState(location.hash.startsWith('#/label'))
   const [pitches, setPitches] = useState(location.hash.startsWith('#/pitches'))
@@ -37,6 +37,7 @@ export default function App() {
           <a href="#/" aria-current={!labelling && !pitches && !frames ? 'page' : undefined}>Matches</a>
         </nav>
         <span className="spacer" />
+        {onLogout && <button className="ghost" onClick={onLogout}>Sign out</button>}
         {!SHARE && <ProcessingBadge />}
         {!SHARE && <details className="menu">
           <summary aria-current={labelling || pitches || frames ? 'page' : undefined}>Labelling tools</summary>

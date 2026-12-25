@@ -40,6 +40,7 @@ recommended: on a CPU a full match takes hours, and automatic pitch mapping need
 ```bash
 git clone https://github.com/fattymango/gegen && cd gegen
 ./install.sh
+.venv/bin/python -m gegen.auth
 .venv/bin/python -m gegen.api
 ```
 
@@ -52,6 +53,26 @@ pitch mapper ([PnLCalib](https://github.com/mguti97/PnLCalib) with our
 
 Open http://127.0.0.1:8000 and drop a match video on the **Matches** page. Gegen processes it in the background
 and shows each step with a progress bar; the match appears in your list when it's done.
+
+## Sign-in and hosting
+
+Before using the app, create its single account on the machine running Gegen:
+
+```bash
+.venv/bin/python -m gegen.auth
+```
+
+Enter a username and a password of at least 12 characters at the prompts. The password is not displayed or stored
+in plaintext. The account file is `data/auth.json`; keep it private and out of version control. On Windows,
+restrict its access using the operating system's file permissions. To replace the
+account, rerun the command with `--replace`. This invalidates existing sessions. Without a configured account,
+the API refuses access. Sessions expire after eight hours and are also cleared when the server restarts.
+
+For internet access, put Gegen behind an HTTPS reverse proxy, keep its backend bound to localhost, and set
+`GEGEN_PUBLIC_ORIGIN` to the exact public origin, for example `https://gegen.example.org`, before starting the API.
+The proxy must preserve the `Host` header. Use a single API worker: sessions and login rate limits are held in that
+process. Configure additional proxy-level request and login rate limits, upload limits, TLS and firewall rules before
+publishing. The local sign-in alone is not a complete internet deployment. Never expose the backend directly.
 
 ## Filming tips
 

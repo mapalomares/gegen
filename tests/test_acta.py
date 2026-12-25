@@ -1,7 +1,6 @@
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -67,12 +66,12 @@ def test_rejects_page_for_a_different_acta_id():
         parse_html(_page(game), "https://www.rffm.es/acta-partido/123")
 
 
-def test_upload_stores_optional_acta_url_and_rejects_invalid(tmp_path, monkeypatch):
+def test_upload_stores_optional_acta_url_and_rejects_invalid(tmp_path, monkeypatch, authenticated_client):
     monkeypatch.setattr(db, "ROOT", tmp_path)
     monkeypatch.setattr(process, "JOBS", tmp_path / "jobs")
     monkeypatch.setattr(process, "UPLOADS", tmp_path / "uploads")
     monkeypatch.setattr(process, "ensure_worker", lambda: None)
-    client = TestClient(api.app)
+    client = authenticated_client
     url = "https://www.rffm.es/acta-partido/123?temporada=22"
 
     response = client.put("/api/uploads", params={"filename": "match.mp4", "acta_url": url}, content=b"video")
