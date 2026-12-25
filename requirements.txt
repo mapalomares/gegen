@@ -16,3 +16,4 @@ tabulate
 fastapi
 uvicorn[standard]
 sqlalchemy
+certifi

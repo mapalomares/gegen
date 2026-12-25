@@ -120,7 +120,8 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
   useEffect(() => { if (options.mode === 'tracker' && !events.length) api.events(m.id).then(setEvents).catch(e => setError(String(e))) },
     [options.mode, m.id, events.length])
 
-  const who = useMemo(() => new Map(m.players.map(p => [`${p.side}:${p.role}`, p])), [m.players])
+  const who = (side: number, role: number) =>
+    m.players.find(p => p.side === side && p.role === role && p.start_s <= t && t < p.end_s)
   const i = frameAt(frames, t)
   const drawLayer = <DrawLayer d={drawing} t={t} active={draw} onStart={() => video.current?.pause()} />
   const seekTo = (to: number) => { const v = video.current; if (v) { v.pause(); v.currentTime = to } }
@@ -259,7 +260,7 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
         {ballTrail.length > 1 && <polyline points={ballTrail.map(q => q.join(',')).join(' ')} fill="none" stroke="var(--ink)" strokeOpacity={0.35}
                                            strokeWidth={0.3} strokeLinecap="round" strokeLinejoin="round" />}
         {players.map(p => {
-          const info = p.team >= 0 && p.role >= 0 ? who.get(`${p.team}:${p.role}`) : undefined
+          const info = p.team >= 0 && p.role >= 0 ? who(p.team, p.role) : undefined
           const label = options.labels === 'numbers' && info ? (info.number ?? initials(info.position)) : ''
           const name = options.labels === 'names' && info ? (info.name ?? info.position) : ''
           const r = p.team < 0 ? 0.9 : 1.6

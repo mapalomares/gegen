@@ -170,7 +170,7 @@ def in_goal_mouth(b, cam_C=None):
     return near & (flat | (behind & (np.abs(y_cross - W / 2) < half)))   # either: the far end of a fit can be a metre off
 
 
-def goals(kicks, segs, df, cam_C=None):
+def goals(kicks, segs, df, cam_C=None, sides=None):
     """A kickoff after open play means a goal. The goal is when intense play last stopped before the kickoff
     (celebration and walk-back are calm); the scoring team is the one with the longest unbroken run of
     touches in the 30 s before that (its attack — robust to a defender's deflection being the last touch)."""
@@ -181,7 +181,7 @@ def goals(kicks, segs, df, cam_C=None):
         from .pitch import L, W
         b = real_balls(df).sort_values("t")
         in_goal = b[in_goal_mouth(b, cam_C)]
-        sides = own_goals(df)
+        sides = sides or own_goals(df)
     out = []
     for k in kicks:
         look = k.get("lookback", GOAL_LOOKBACK_S)
@@ -221,7 +221,7 @@ def goals(kicks, segs, df, cam_C=None):
             team = 1 - restart[0]["team"]
         if goal_side is not None:   # the team attacking the goal the ball went into scored
             own = sides(t_goal)
-            team = next((tm for tm, gx in own.items() if gx != goal_side), team)
+            team = next((tm for tm, gx in own.items() if (gx == 0.0) != (goal_side == 0.0)), team)
         if team is None:
             continue
         scorer = next((r[-1]["id"] for r in reversed(runs) if r[-1]["team"] == team), None)

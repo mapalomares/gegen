@@ -10,6 +10,9 @@ m = dict(title="Test <match> & co", played_on=None,
 t = export.tables(m)
 assert t["Shots"][1:] == [["1:15", "Reds", "left mid", "goal", 0.1, "yes"]], t["Shots"]
 assert t["Teams"][1] == ["Goals", 1, 0], t["Teams"]
+home_one = export.tables({**m, "home_side": 1})
+assert home_one["Teams"][:2] == [["", "Blues", "Reds"], ["Goals", 0, 1]]
+assert home_one["Shots"][1][1] == "Reds"
 z = zipfile.ZipFile(io.BytesIO(export.xlsx(m)))
 for n in z.namelist():
     xml.dom.minidom.parseString(z.read(n))

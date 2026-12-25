@@ -123,7 +123,10 @@ def import_match(path, engine=None, runs_dir=None, video_dir=None):
                 m = db.Match(**meta["match"], run_dir=str(run.resolve()), video=str(video.resolve()) if video else None,
                              imported_at=datetime.now().isoformat(timespec="seconds"))
                 m.teams = [db.Team(**t) for t in meta["teams"]]
-                m.players = [db.Player(**p) for p in meta["players"]]
+                duration_s = float(meta["match"]["duration_min"]) * 60
+                m.players = [db.Player(**(p | {"start_s": p.get("start_s", 0.0),
+                                               "end_s": p.get("end_s", duration_s)}))
+                             for p in meta["players"]]
                 m.events = [db.Event(**e) for e in meta["events"]]
                 m.shots = [db.Shot(**x) for x in meta["shots"]]
                 s.add(m)

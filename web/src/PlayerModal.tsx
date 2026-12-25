@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, clock, SHARE, type Heat, type MatchEvent, type Player, type PlayerDetail, type Team } from './api'
-import { flipXY, L, PitchBase, teamVar, Tooltip, tipAt, W, type Tip } from './Pitch'
+import { flipXY, L, PitchBase, playerSlot, teamVar, Tooltip, tipAt, W, type Tip } from './Pitch'
 
 type Props = {
-  player: Player; team: Team; flip: boolean
+  player: Player; team: Team; flip: boolean; secondHalfStart: number | null
   onClose: () => void; onSaved: (p: Player) => void; onWatch: (t: number) => void
 }
 type MapKind = 'heat' | 'passes' | 'shots'
 const HEAT_FLOOR = 0.12   // share of the busiest zone below which a zone is not drawn
 const HEAT_STEPS = 5   // sequential blue ramp, light -> dark (dark mode: dark -> light), see index.css --heat-*
 
-export default function PlayerModal({ player, team, flip, onClose, onSaved, onWatch }: Props) {
+export default function PlayerModal({ player, team, flip, secondHalfStart, onClose, onSaved, onWatch }: Props) {
   const [detail, setDetail] = useState<PlayerDetail | null>(null)
   const [heat, setHeat] = useState<Heat | null>(null)
   const [events, setEvents] = useState<MatchEvent[] | null>(null)
@@ -31,7 +31,9 @@ export default function PlayerModal({ player, team, flip, onClose, onSaved, onWa
   }, [player.id])
 
   const passes = useMemo(() => (events ?? []).filter(e => e.side === player.side && e.from_role === player.role
-    && (e.kind === 'pass' || e.kind === 'turnover') && e.x0 != null && e.x1 != null), [events, player.side, player.role])
+    && e.t >= player.start_s && e.t < player.end_s
+    && (e.kind === 'pass' || e.kind === 'turnover') && e.x0 != null && e.x1 != null),
+    [events, player.side, player.role, player.start_s, player.end_s])
   const shots = (detail?.shots ?? []).filter(s => s.review !== 'rejected')
 
   const save = async (e: React.FormEvent) => {
@@ -74,8 +76,8 @@ export default function PlayerModal({ player, team, flip, onClose, onSaved, onWa
       <div className="modal-head">
         <span className="shirt" style={{ background: teamVar(player.side) }} aria-hidden>{player.number ?? '–'}</span>
         <div>
-          <h2 id="player-title">{player.name ?? 'Unnamed player'}</h2>
-          <div className="small ink-2"><i className="kit" style={{ background: team.color, marginRight: 6 }} />{team.name} · {player.position}</div>
+          <h2 id="player-title">{player.name ?? `Role slot ${playerSlot(player)}`}</h2>
+          <div className="small ink-2"><i className="kit" style={{ background: team.color, marginRight: 6 }} />{team.name} · {player.position} · role slot {playerSlot(player)} · {clock(player.start_s)}–{clock(player.end_s)}</div>
         </div>
         <button className="ghost close" onClick={() => dialog.current?.close()} aria-label="Close">×</button>
       </div>
@@ -126,7 +128,8 @@ export default function PlayerModal({ player, team, flip, onClose, onSaved, onWa
                       onMouseEnter={e => setTip(tipAt(e, wrap, 'Time spent here', [['Share of time', `${(100 * c.share).toFixed(1)}%`]]))} />
               ))}</g>}
               {map === 'passes' && passes.map((p, i) => {
-                const [x0, y0] = flipXY(flip, p.x0!, p.y0!), [x1, y1] = flipXY(flip, p.x1!, p.y1!)
+                const eventFlip = flip !== (secondHalfStart != null && p.t >= secondHalfStart)
+                const [x0, y0] = flipXY(eventFlip, p.x0!, p.y0!), [x1, y1] = flipXY(eventFlip, p.x1!, p.y1!)
                 const ok = p.kind === 'pass'
                 return (
                   <g key={i} onMouseEnter={e => setTip(tipAt(e, wrap, ok ? 'Completed pass' : 'Pass not completed',
@@ -138,7 +141,8 @@ export default function PlayerModal({ player, team, flip, onClose, onSaved, onWa
                 )
               })}
               {map === 'shots' && shots.filter(x => x.x != null && x.y != null && !x.edited).map(x => {
-                const [sx, sy] = flipXY(flip, x.x!, x.y!)
+                const shotFlip = flip !== (secondHalfStart != null && x.t >= secondHalfStart)
+                const [sx, sy] = flipXY(shotFlip, x.x!, x.y!)
                 const filled = x.outcome === 'goal' || x.outcome === 'saved' || x.outcome === 'on target / unclear'
                 const r = 1.1 + 3.2 * Math.sqrt(x.xg ?? 0.05)
                 return (

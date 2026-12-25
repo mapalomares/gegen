@@ -1,5 +1,5 @@
-export type TeamSummary = { side: number; name: string; color: string; goals: number }
-export type MatchSummary = { id: number; title: string; played_on: string | null; duration_min: number; to_review: number; teams: TeamSummary[] }
+export type TeamSummary = { id: number; side: number; name: string; color: string; goals: number }
+export type MatchSummary = { id: number; title: string; played_on: string | null; duration_min: number; home_side?: number | null; to_review: number; teams: TeamSummary[] }
 export type PlayerStats = {
   passes: number; passes_attempted: number; received: number; lost: number; pass_completion_pct: number | null
   touches: number; shots: number; goals: number; xg: number | null; distance_km: number; top_speed_kmh: number | null
@@ -7,7 +7,7 @@ export type PlayerStats = {
 }
 export type Player = {
   id: number; side: number; role: number; position: string; name: string | null; number: number | null
-  x: number; y: number; stats: PlayerStats
+  start_s: number; end_s: number; x: number; y: number; stats: PlayerStats
 }
 export type Review = 'confirmed' | 'rejected' | null
 export type Shot = {
@@ -15,12 +15,31 @@ export type Shot = {
   source: 'detector' | 'human'; review: Review; edited: boolean
 }
 export const OUTCOMES = ['goal', 'saved', 'blocked', 'off target', 'on target / unclear'] as const
-export type Team = { side: number; name: string; color: string; stats: Record<string, unknown> }
+export type Team = { id: number; side: number; name: string; color: string; stats: Record<string, unknown> }
+export type PeriodStats = Record<'first' | 'second', Record<string, number>[]>
+export type ActaIncident = { player: string; number: string | null; minute: string | null; kind: string; label: string }
+export type ActaPlayer = {
+  name: string; number: string | null; starter: boolean; substitute: boolean; played: boolean; captain: boolean
+  goalkeeper: boolean; position: string | null
+}
+export type ActaSubstitution = { minute: string | null; player_in: string | null; player_out: string | null }
+export type ActaTeam = {
+  name: string; score: number | null; players: ActaPlayer[]; goals: ActaIncident[]
+  cards: ActaIncident[]; substitutions: ActaSubstitution[]
+}
+export type ActaReport = {
+  acta_id: string; date: string | null; time: string | null; competition: string | null
+  group: string | null; round: string | null; venue: string | null; home: ActaTeam; away: ActaTeam
+}
 export type Match = {
-  id: number; title: string; played_on: string | null; duration_min: number; media: string[]
+  id: number; title: string; played_on: string | null; duration_min: number; home_side?: number | null; media: string[]
   pitch: [number, number]; teams: Team[]; players: Player[]; shots: Shot[]
+  first_half_end_s: number | null; second_half_start_s: number | null; first_half_left_team: number | null; period_stats: PeriodStats | null
+  acta_url: string | null; acta_report: ActaReport | null
   camera: { height: number; behind: number; level: 'good' | 'limited' | 'low' } | null   // from the stitched-view pitch fit
 }
+export const inPlay = (m: Match, t: number) =>
+  m.first_half_end_s == null || m.second_half_start_s == null || t < m.first_half_end_s || t >= m.second_half_start_s
 export type PlayerDetail = Player & { match_id: number; shots: Shot[] }
 export type MatchEvent = {
   t: number; kind: string; side: number; from_role: number; to_role: number
@@ -85,9 +104,9 @@ async function send<T>(url: string, method: string, body?: unknown): Promise<T> 
 }
 
 /** Stream a video to the server (raw body, so the browser reports upload progress). */
-export function uploadVideo(file: File, meta: { title?: string; played_on?: string }, onProgress: (f: number) => void): { done: Promise<Job>; abort: () => void } {
+export function uploadVideo(file: File, meta: { title?: string; played_on?: string; acta_url?: string }, onProgress: (f: number) => void): { done: Promise<Job>; abort: () => void } {
   const xhr = new XMLHttpRequest()
-  const q = new URLSearchParams({ filename: file.name, ...(meta.title ? { title: meta.title } : {}), ...(meta.played_on ? { played_on: meta.played_on } : {}) })
+  const q = new URLSearchParams({ filename: file.name, ...(meta.title ? { title: meta.title } : {}), ...(meta.played_on ? { played_on: meta.played_on } : {}), ...(meta.acta_url ? { acta_url: meta.acta_url } : {}) })
   const done = new Promise<Job>((ok, bad) => {
     xhr.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded / e.total)
     xhr.onload = () => xhr.status < 300 ? ok(JSON.parse(xhr.responseText)) : bad(new Error(JSON.parse(xhr.responseText || '{}').detail ?? `upload failed: ${xhr.status}`))
@@ -141,9 +160,26 @@ export const api = {
   dismissJob: (id: string) => send<{ dismissed: string }>(`/api/jobs/${id}`, 'DELETE'),
   matches: () => get<MatchSummary[]>('/api/matches'),
   match: (id: number) => get<Match>(`/api/matches/${id}`),
+  loadActa: (matchId: number, url: string) =>
+    send<{ acta_url: string; acta_report: ActaReport }>(`/api/matches/${matchId}/acta`, 'PUT', { url }),
+  saveTeamNames: (matchId: number, names: [string, string]) =>
+    send<TeamSummary[]>(`/api/matches/${matchId}/teams`, 'PATCH', { names }),
+  addSubstitution: (matchId: number, change: { time_s: number; player_out_id: number; player_in_name: string; player_in_number: number | null }) =>
+    send<Player>(`/api/matches/${matchId}/substitutions`, 'POST', change),
+  deleteSubstitution: (playerId: number) =>
+    send<{ deleted: number }>(`/api/players/${playerId}/substitution`, 'DELETE'),
+  markHalfMarker: (matchId: number, marker: 'first-end' | 'second-start', t: number) =>
+    send<{ first_half_end_s: number | null; second_half_start_s: number | null }>(
+      `/api/matches/${matchId}/halftime/${marker}`, 'PUT', { t }),
+  clearHalfMarker: (matchId: number, marker: 'first-end' | 'second-start') =>
+    send<{ first_half_end_s: number | null; second_half_start_s: number | null }>(
+      `/api/matches/${matchId}/halftime/${marker}`, 'DELETE'),
+  setDirections: (matchId: number, first_half_left_team: number | null) =>
+    send<{ first_half_left_team: number | null }>(`/api/matches/${matchId}/directions`, 'PUT', { first_half_left_team }),
   player: (id: number) => get<PlayerDetail>(`/api/players/${id}`),
   heat: (id: number, nx = 21, ny = 14) => get<Heat>(`/api/players/${id}/heat?nx=${nx}&ny=${ny}`),
-  events: (matchId: number) => get<MatchEvent[]>(`/api/matches/${matchId}/events`),
+  events: (matchId: number, includeBreak = false) =>
+    get<MatchEvent[]>(`/api/matches/${matchId}/events${includeBreak ? '?include_break=true' : ''}`),
   savePlayer: async (id: number, name: string, number: number | null) => {
     const r = await fetch(`/api/players/${id}`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, number }),

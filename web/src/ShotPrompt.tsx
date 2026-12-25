@@ -10,7 +10,7 @@ export default function ShotPrompt({ match: m, shot, onDone, onRewatch, onLater,
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const goal = shot.outcome === 'goal'
-  const p = m.players.find(x => x.side === shot.side && x.role === shot.role)
+  const p = m.players.find(x => x.side === shot.side && x.role === shot.role && x.start_s <= shot.t && shot.t < x.end_s)
   const who = p ? (p.number != null ? `#${p.number} ` : '') + (p.name ?? p.position) : 'unknown player'
 
   const answer = async (review: 'confirmed' | 'rejected') => {

@@ -97,6 +97,7 @@ def main(match_id):
     with Session(db.engine) as s:
         m = s.get(db.Match, match_id)
         run, video, title, played_on = Path(m.run_dir), m.video, m.title, m.played_on
+        first_end, second_start, first_left = m.first_half_end_s, m.second_half_start_s, m.first_half_left_team
     pitch = json.loads((run / "landmarks.json").read_text()).get("pitch", "105x68")
     pitch = "105x68" if pitch == "auto" else pitch   # auto: run.py measures the size from the spots (anysize.from_clicks)
     where = f"on the GPU machine ({REMOTE})" if REMOTE else "on this computer"
@@ -115,6 +116,14 @@ def main(match_id):
                 run_local(run, video, pitch, light, dark, log)
         if not cam.exists():
             raise RuntimeError("no calibration came out")
+        if first_left is not None and first_end is not None and second_start is not None:
+            from .directions import rebuild_events
+            candidate = run / ".recalibrated-direction-events.part"
+            try:
+                rebuild_events(run, first_end, second_start, first_left).to_csv(candidate, index=False)
+                candidate.replace(run / "events.csv")
+            finally:
+                candidate.unlink(missing_ok=True)
     except Exception as e:
         if prev.exists() and not cam.exists():
             prev.replace(cam)

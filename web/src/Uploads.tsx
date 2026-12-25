@@ -12,6 +12,7 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
   const [file, setFile] = useState<File | null>(null)
   const [title, setTitle] = useState('')
   const [date, setDate] = useState('')
+  const [actaUrl, setActaUrl] = useState('')
   const [sending, setSending] = useState<{ name: string; f: number; abort: () => void } | null>(null)
   const [error, setError] = useState('')
   const [over, setOver] = useState(false)
@@ -40,10 +41,10 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
   }
   const start = async () => {
     if (!file) return
-    const up = uploadVideo(file, { title: title.trim() || undefined, played_on: date || undefined }, f => setSending(s => s && { ...s, f }))
+    const up = uploadVideo(file, { title: title.trim() || undefined, played_on: date || undefined, acta_url: actaUrl.trim() || undefined }, f => setSending(s => s && { ...s, f }))
     setSending({ name: file.name, f: 0, abort: up.abort })
-    setFile(null)
-    try { await up.done; await refresh() } catch (e) { setError(String((e as Error).message ?? e)) } finally { setSending(null) }
+    setError('')
+    try { await up.done; setFile(null); setActaUrl(''); await refresh() } catch (e) { setError(String((e as Error).message ?? e)) } finally { setSending(null) }
   }
   const act = (p: Promise<unknown>) => p.then(refresh).catch(e => setError(String(e.message ?? e)))
   const shown = queueOrder(jobs.filter(j => j.state !== 'uploading'))
@@ -65,11 +66,15 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
             <button className="primary" onClick={() => input.current?.click()}>Upload video</button>
           </div>
         )}
-        {file && (
+        {file && !sending && (
           <form className="dz-form" onSubmit={e => { e.preventDefault(); start() }}>
             <div className="dz-file"><b>{file.name}</b><span className="muted">{mb(file.size)}</span></div>
             <label>Match name<input value={title} onChange={e => setTitle(e.target.value)} maxLength={120} /></label>
             <label>Date <span className="muted">(optional)</span><input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
+            <label className="dz-acta">RFFM match report URL <span className="muted">(optional · loaded when processing finishes)</span>
+              <input type="url" value={actaUrl} onChange={e => setActaUrl(e.target.value)} maxLength={2048}
+                     placeholder="https://www.rffm.es/acta-partido/…" />
+            </label>
             <div className="dz-actions">
               <button type="button" className="ghost" onClick={() => setFile(null)}>Cancel</button>
               <button className="primary">Start processing</button>

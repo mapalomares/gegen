@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, clock, type Match, type MatchEvent } from './api'
+import { api, clock, inPlay, type Match, type MatchEvent } from './api'
 import { teamVar } from './Pitch'
 
 const BIN_S = 30
@@ -9,7 +9,7 @@ export default function Momentum({ match: m, onWatch }: { match: Match; onWatch:
   const [events, setEvents] = useState<MatchEvent[] | null>(null)
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null)
   const [W, setW] = useState(800)   // drawn at the container's real width so text keeps its size
-  useEffect(() => { api.events(m.id).then(setEvents).catch(() => setEvents([])) }, [m.id])
+  useEffect(() => { api.events(m.id).then(setEvents).catch(() => setEvents([])) }, [m.id, m.first_half_end_s, m.second_half_start_s])
   useEffect(() => {
     if (!wrap) return
     const ro = new ResizeObserver(([e]) => setW(Math.max(320, Math.round(e.contentRect.width))))
@@ -30,7 +30,7 @@ export default function Momentum({ match: m, onWatch }: { match: Match; onWatch:
     path += ` C${hx} ${py} ${hx} ${cy} ${cx} ${cy}`
   }
   path += ` L${W} ${mid} Z`
-  const goals = m.shots.filter(s => s.outcome === 'goal' && s.review !== 'rejected')
+  const goals = m.shots.filter(s => s.outcome === 'goal' && s.review !== 'rejected' && inPlay(m, s.t))
   const step = end > 1800 ? 900 : end > 600 ? 300 : 180
   const ticks = Array.from({ length: Math.floor(end / step) + 1 }, (_, i) => i * step)
   return (

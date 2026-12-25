@@ -24,9 +24,11 @@ video = tmp / "raw" / "match.mp4"
 video.parent.mkdir()
 video.write_bytes(b"o" * 2000)
 with Session(eng) as s:
-    m = db.Match(title="Test v Match", played_on="2026-11-18", imported_at="x", run_dir=str(run), video=str(video), duration_min=5.0, pitch_l=100.0, pitch_w=60.0)
+    m = db.Match(title="Test v Match", played_on="2026-11-18", imported_at="x", run_dir=str(run), video=str(video), duration_min=5.0, pitch_l=100.0, pitch_w=60.0,
+                 first_half_end_s=100, second_half_start_s=120, first_half_left_team=1)
     m.teams = [db.Team(side=0, name="A", color="#fff", stats={"passes": 3}), db.Team(side=1, name="B", color="#000", stats={})]
-    m.players = [db.Player(side=0, role=1, position="left back", name="Sam", number=4, x=10.0, y=20.0, stats={"touches": 5})]
+    m.players = [db.Player(side=0, role=1, position="left back", name="Sam", number=4, start_s=0, end_s=300,
+                           x=10.0, y=20.0, stats={"touches": 5})]
     m.events = [db.Event(t=1.0, kind="pass", side=0, from_role=1, to_role=2, x0=1.0, y0=2.0, x1=3.0, y1=4.0)]
     m.shots = [db.Shot(t=9.5, side=1, role=-1, outcome="goal", source="human", review="confirmed", original=None)]
     s.add(m)
@@ -47,8 +49,10 @@ new = A.import_match(out, engine=eng, runs_dir=tmp / "imported", video_dir=tmp /
 with Session(eng) as s:
     a, b = s.get(db.Match, mid), s.get(db.Match, new)
     assert new != mid and b.title == a.title and b.run_dir != a.run_dir
+    assert (b.first_half_end_s, b.second_half_start_s, b.first_half_left_team) == (100, 120, 1)
     assert (Path(b.run_dir) / "stats.json").read_text() == '{"a": 1}' and Path(b.video).read_bytes() == video.read_bytes()
-    assert [p.name for p in b.players] == ["Sam"] and b.shots[0].review == "confirmed" and b.teams[0].stats == {"passes": 3}
+    assert [(p.name, p.start_s, p.end_s) for p in b.players] == [("Sam", 0.0, 300.0)]
+    assert b.shots[0].review == "confirmed" and b.teams[0].stats == {"passes": 3}
     assert len(b.events) == 1 and s.scalars(select(db.Drawing).where(db.Drawing.match_id == new)).one().shapes == [{"kind": "arrow"}]
 
 no_vid = A.export_match(mid, tmp / "nv.gegen", video=False, engine=eng)

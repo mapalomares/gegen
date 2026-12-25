@@ -4,7 +4,13 @@ Usage: python -m gegen.api   (http://127.0.0.1:8000; serves the built web app fr
 Dev:   uvicorn gegen.api:app --reload, plus `npm run dev` in web/ (proxies /api to port 8000)
 """
 import json
-from functools import lru_cache
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from functools import lru_cache, wraps
 from typing import Literal
 from pathlib import Path
 
@@ -14,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from . import db
@@ -22,6 +28,15 @@ from .db import Drawing, Event, Match, Player, Shot, engine
 
 app = FastAPI(title="gegen")
 db.init()
+_match_mutation_lock = threading.RLock()
+
+
+def _serialize_match_mutation(fn):
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        with _match_mutation_lock:
+            return fn(*args, **kwargs)
+    return locked
 
 
 def _match(s, match_id):
@@ -33,7 +48,42 @@ def _match(s, match_id):
 
 def _player(p):
     return dict(id=p.id, side=p.side, role=p.role, position=p.position, name=p.name, number=p.number,
-                x=p.x, y=p.y, stats=p.stats)
+                start_s=p.start_s, end_s=p.end_s, x=p.x, y=p.y, stats=p.stats)
+
+
+@lru_cache(maxsize=8)
+def _cached_period_stats(run_dir, first_half_end_s, second_half_start_s,
+                         first_half_left_team, tracks_mtime_ns, events_mtime_ns, camera_mtime_ns):
+    from .periods import from_run
+    return from_run(run_dir, first_half_end_s, second_half_start_s, first_half_left_team)
+
+
+def _period_stats(m):
+    if m.first_half_end_s is None or m.second_half_start_s is None:
+        return None
+    run = Path(m.run_dir)
+    tracks, events = run / "tracks.parquet", run / "events.csv"
+    if not tracks.exists() or not events.exists():
+        raise HTTPException(409, "tracking data is missing; half-time stats cannot be calculated")
+    camera = run / "camera.parquet"
+    base = _cached_period_stats(
+        str(run), m.first_half_end_s, m.second_half_start_s,
+        m.first_half_left_team,
+        tracks.stat().st_mtime_ns, events.stat().st_mtime_ns,
+        camera.stat().st_mtime_ns if camera.exists() else 0,
+    )
+    result = {}
+    for period, stats in base.items():
+        rows = []
+        for side in (0, 1):
+            shots = [x for x in m.shots if x.side == side and (
+                x.t < m.first_half_end_s if period == "first" else
+                x.t >= m.second_half_start_s if period == "second" else
+                db.in_play(x.t, m.first_half_end_s, m.second_half_start_s)
+            )]
+            rows.append(stats[side] | db.shot_totals(shots, match=m))
+        result[period] = rows
+    return result
 
 
 def _media(m):
@@ -79,8 +129,11 @@ def _camera(run):
 def matches():
     with Session(engine) as s:
         return [dict(id=m.id, title=m.title, played_on=m.played_on, duration_min=m.duration_min,
-                     to_review=sum(sh.review is None for sh in m.shots),
-                     teams=[dict(side=t.side, name=t.name, color=t.color, goals=db.shot_totals(m.shots, t.side)["goals"]) for t in m.teams])
+                     home_side=db.acta_home_side(m),
+                     to_review=sum(sh.review is None and db.in_play(sh.t, m.first_half_end_s, m.second_half_start_s) for sh in m.shots),
+                     teams=[dict(id=t.id, side=t.side, name=t.name, color=t.color,
+                                 goals=db.shot_totals(m.shots, t.side, first_half_end_s=m.first_half_end_s,
+                                                      second_half_start_s=m.second_half_start_s)["goals"]) for t in m.teams])
                 for m in s.scalars(select(Match).order_by(Match.played_on.desc(), Match.id.desc()))]
 
 
@@ -88,18 +141,225 @@ def matches():
 def match(match_id: int):
     with Session(engine) as s:
         m = _match(s, match_id)
+        periods = _period_stats(m)
         def live(p):   # shot numbers follow the review: rejected shots don't count
             d = _player(p)
-            tot = db.shot_totals(m.shots, p.side, p.role)
+            tot = db.shot_totals(m.shots, p.side, p.role, p.start_s, p.end_s, m.first_half_end_s, m.second_half_start_s, match=m)
             d["stats"] = d["stats"] | dict(shots=tot["shots"], goals=tot["goals"], xg=tot["xg"])
             return d
         return dict(id=m.id, title=m.title, played_on=m.played_on, duration_min=m.duration_min, media=_media(m), camera=_camera(m.run_dir),
+                    home_side=db.acta_home_side(m),
+                    first_half_end_s=m.first_half_end_s, second_half_start_s=m.second_half_start_s,
+                    first_half_left_team=m.first_half_left_team,
+                    acta_url=m.acta_url, acta_report=m.acta_report,
+                    period_stats=periods,
                     pitch=[m.pitch_l, m.pitch_w],
-                    teams=[dict(side=t.side, name=t.name, color=t.color,
-                                stats=t.stats | {k: v for k, v in db.shot_totals(m.shots, t.side).items() if k in ("shots", "shots_on_target", "goals")})
+                    teams=[dict(id=t.id, side=t.side, name=t.name, color=t.color,
+                                stats=(periods["full"][t.side] if periods else t.stats)
+                                      | {k: v for k, v in db.shot_totals(
+                                          m.shots, t.side, first_half_end_s=m.first_half_end_s,
+                                          second_half_start_s=m.second_half_start_s).items()
+                                         if k in ("shots", "shots_on_target", "goals")})
                            for t in m.teams],
                     players=[live(p) for p in m.players],
-                    shots=[_shot(x) for x in sorted(m.shots, key=lambda x: x.t)])
+                    shots=[_shot(x, m) for x in sorted(m.shots, key=lambda x: x.t)])
+
+
+class TeamNames(BaseModel):
+    names: tuple[str, str]
+
+
+class ActaLink(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+@app.put("/api/matches/{match_id}/acta")
+def load_acta(match_id: int, body: ActaLink):
+    from .acta import ActaError, ActaURLInvalid, fetch
+    try:
+        url, report = fetch(body.url)
+    except ActaURLInvalid as e:
+        raise HTTPException(422, str(e)) from e
+    except ActaError as e:
+        raise HTTPException(502, str(e)) from e
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        m.acta_url, m.acta_report = url, report
+        s.commit()
+        return dict(acta_url=m.acta_url, acta_report=m.acta_report)
+
+
+@app.patch("/api/matches/{match_id}/teams")
+def edit_team_names(match_id: int, body: TeamNames):
+    names = [name.strip() for name in body.names]
+    if any(not name or len(name) > 120 for name in names):
+        raise HTTPException(422, "team names must contain 1–120 characters")
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        teams = {t.side: t for t in m.teams}
+        if set(teams) != {0, 1}:
+            raise HTTPException(409, "match must have two teams")
+        for side, name in enumerate(names):
+            teams[side].name = name
+        s.commit()
+        return [dict(id=teams[k].id, side=k, name=teams[k].name) for k in (0, 1)]
+
+
+class HalftimeEdit(BaseModel):
+    t: float = Field(gt=0)
+
+
+def _check_half_time(m, t):
+    if t >= m.duration_min * 60:
+        raise HTTPException(422, "half-time marker must be before the end of the video")
+
+
+def _regenerate_direction_events(run, first_end, second_start, first_left, output):
+    command = [sys.executable, "-m", "gegen.directions", str(run), str(output)]
+    for flag, value in (("--first-end", first_end), ("--second-start", second_start), ("--first-left", first_left)):
+        if value is not None:
+            command.extend((flag, str(value)))
+    env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    result = subprocess.run(command, cwd=db.ROOT, env=env, capture_output=True, text=True)
+    if result.returncode:
+        raise HTTPException(409, f"Could not recalculate match events: {result.stderr.strip()}")
+
+
+def _commit_direction_events(s, m):
+    run = Path(m.run_dir)
+    job_file = run / "calib_job.json"
+    if job_file.exists():
+        job = json.loads(job_file.read_text())
+        if job.get("state") == "running":
+            from .process import alive
+            if not job.get("pid") or alive(job["pid"]):
+                raise HTTPException(409, "Wait for pitch calibration to finish before changing directions")
+    events_file = run / "events.csv"
+    if not events_file.exists():
+        raise HTTPException(409, "Tracking events are missing; direction cannot be recalculated")
+    fd, candidate_name = tempfile.mkstemp(prefix=".direction-events-", suffix=".part", dir=run)
+    os.close(fd)
+    candidate = Path(candidate_name)
+    backup = None
+    replaced = False
+    try:
+        _regenerate_direction_events(run, m.first_half_end_s, m.second_half_start_s,
+                                     m.first_half_left_team, candidate)
+        frame = pd.read_csv(candidate)
+        s.execute(delete(Event).where(Event.match_id == m.id))
+        s.add_all(Event(
+            match_id=m.id, t=float(r.t), kind=r.kind, side=int(r.team),
+            from_role=int(r.frm_role), to_role=int(r.to_role),
+            x0=db._num(r.x0), y0=db._num(r.y0), x1=db._num(r.x1), y1=db._num(r.y1),
+        ) for r in frame.itertuples())
+        db.recalculate_player_stats(m, events=frame)
+        s.flush()
+        fd, backup_name = tempfile.mkstemp(prefix=".direction-events-backup-", suffix=".part", dir=run)
+        os.close(fd)
+        backup = Path(backup_name)
+        shutil.copy2(events_file, backup)
+        candidate.replace(events_file)
+        replaced = True
+        try:
+            s.commit()
+        except BaseException:
+            backup.replace(events_file)
+            replaced = False
+            backup = None
+            raise
+        replaced = False
+    finally:
+        candidate.unlink(missing_ok=True)
+        if backup is not None and not replaced:
+            backup.unlink(missing_ok=True)
+
+
+def _update_half_time_stats(s, m, previous):
+    current = (m.first_half_end_s, m.second_half_start_s)
+    if current != previous and (all(t is not None for t in previous) or all(t is not None for t in current)):
+        if m.first_half_left_team is not None:
+            _commit_direction_events(s, m)
+        else:
+            db.recalculate_player_stats(m)
+
+
+class DirectionEdit(BaseModel):
+    first_half_left_team: Literal[0, 1] | None
+
+
+@app.put("/api/matches/{match_id}/directions")
+@_serialize_match_mutation
+def set_directions(match_id: int, body: DirectionEdit):
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        if body.first_half_left_team is not None and (m.first_half_end_s is None or m.second_half_start_s is None):
+            raise HTTPException(422, "Mark both half-time boundaries before setting attack directions")
+        if m.first_half_left_team != body.first_half_left_team:
+            m.first_half_left_team = body.first_half_left_team
+            _commit_direction_events(s, m)
+        return dict(first_half_left_team=m.first_half_left_team)
+
+
+@app.put("/api/matches/{match_id}/halftime/{marker}")
+@_serialize_match_mutation
+def set_halftime_marker(match_id: int, marker: Literal["first-end", "second-start"], body: HalftimeEdit):
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        previous = (m.first_half_end_s, m.second_half_start_s)
+        _check_half_time(m, body.t)
+        if marker == "first-end":
+            if m.second_half_start_s is not None and body.t > m.second_half_start_s:
+                raise HTTPException(422, "first-half end must not be after second-half start")
+            m.first_half_end_s = body.t
+        else:
+            if m.first_half_end_s is not None and body.t < m.first_half_end_s:
+                raise HTTPException(422, "second-half start must not be before first-half end")
+            m.second_half_start_s = body.t
+        _update_half_time_stats(s, m, previous)
+        s.commit()
+        return dict(first_half_end_s=m.first_half_end_s, second_half_start_s=m.second_half_start_s)
+
+
+@app.delete("/api/matches/{match_id}/halftime/{marker}")
+@_serialize_match_mutation
+def clear_halftime_marker(match_id: int, marker: Literal["first-end", "second-start"]):
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        previous = (m.first_half_end_s, m.second_half_start_s)
+        if marker == "first-end":
+            m.first_half_end_s = None
+        else:
+            m.second_half_start_s = None
+        _update_half_time_stats(s, m, previous)
+        s.commit()
+        return dict(first_half_end_s=m.first_half_end_s, second_half_start_s=m.second_half_start_s)
+
+
+@app.put("/api/matches/{match_id}/halftime")
+@_serialize_match_mutation
+def mark_halftime(match_id: int, body: HalftimeEdit):
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        previous = (m.first_half_end_s, m.second_half_start_s)
+        _check_half_time(m, body.t)
+        m.first_half_end_s = body.t
+        m.second_half_start_s = body.t
+        _update_half_time_stats(s, m, previous)
+        s.commit()
+        return dict(first_half_end_s=m.first_half_end_s, second_half_start_s=m.second_half_start_s)
+
+
+@app.delete("/api/matches/{match_id}/halftime")
+@_serialize_match_mutation
+def clear_halftime(match_id: int):
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        previous = (m.first_half_end_s, m.second_half_start_s)
+        m.first_half_end_s = None
+        m.second_half_start_s = None
+        _update_half_time_stats(s, m, previous)
+        s.commit()
+        return dict(first_half_end_s=None, second_half_start_s=None)
 
 
 @app.get("/api/matches/{match_id}/report.{kind}")
@@ -109,8 +369,19 @@ def report(match_id: int, kind: Literal["pdf", "xlsx"]):
     m = match(match_id)
     if kind == "pdf":
         evs = [e for e in events(match_id) if e["kind"] in ("pass", "turnover") and e["x0"] is not None and e["x1"] is not None]
+        if m["first_half_left_team"] is not None and m["first_half_end_s"] is not None and m["second_half_start_s"] is not None:
+            length, width = m["pitch"]
+            for e in evs:
+                if e["t"] >= m["second_half_start_s"]:
+                    e["x0"], e["x1"] = length - e["x0"], length - e["x1"]
+                    e["y0"] = width - e["y0"] if e["y0"] is not None else None
+                    e["y1"] = width - e["y1"] if e["y1"] is not None else None
+            for shot in m["shots"]:
+                if shot["t"] >= m["second_half_start_s"] and shot["x"] is not None and shot["y"] is not None:
+                    shot["x"], shot["y"] = length - shot["x"], width - shot["y"]
         maps = {p["id"]: dict(heat=player_heat(p["id"], 42, 28)["cells"],   # the dashboard's 2.5 m zones
-                              passes=[e for e in evs if e["side"] == p["side"] and e["from_role"] == p["role"]])
+                              passes=[e for e in evs if e["side"] == p["side"] and e["from_role"] == p["role"]
+                                      and p["start_s"] <= e["t"] < p["end_s"]])
                 for p in m["players"]} if "tactical" in m["media"] else {}
         body = export.pdf(m, maps)
     else:
@@ -119,14 +390,20 @@ def report(match_id: int, kind: Literal["pdf", "xlsx"]):
     return Response(body, media_type=mime, headers={"Content-Disposition": f'attachment; filename="gegen-match-{match_id}.{kind}"'})
 
 
-def _shot(x):
-    return dict(id=x.id, t=x.t, side=x.side, role=x.role, outcome=x.outcome, x=x.x, y=x.y, xg=x.xg, source=x.source, review=x.review,
+def _shot(x, match=None):
+    return dict(id=x.id, t=x.t, side=x.side, role=x.role, outcome=x.outcome, x=x.x, y=x.y, xg=db.shot_xg(x, match), source=x.source, review=x.review,
                 edited=bool(x.original))
 
 
 def _forget_shot_map(s, x):
     m = s.get(Match, x.match_id)
-    (Path(m.run_dir) / "platform" / f"{x.side}_{x.role}_shots.png").unlink(missing_ok=True)
+    for player in m.players:
+        if player.side == x.side and player.role == x.role:
+            folder = Path(m.run_dir) / "platform"
+            prefix = f"{player.id}_{player.start_s:g}_{player.end_s:g}"
+            (folder / f"{prefix}_shots.png").unlink(missing_ok=True)
+            for path in folder.glob(f"{prefix}_*_*_shots.png"):
+                path.unlink(missing_ok=True)
 
 
 Outcome = Literal["goal", "saved", "blocked", "off target", "on target / unclear"]
@@ -162,7 +439,7 @@ def edit_shot(shot_id: int, body: ShotEdit):
             x.original, x.review = None, None
             _forget_shot_map(s, x)
             s.commit()
-            return _shot(x)
+            return _shot(x, m)
         if fix:
             if x.source != "human" and not x.original:   # keep what the detector said, to find the shot again on re-import
                 x.original = dict(t=x.t, side=x.side, role=x.role, outcome=x.outcome)
@@ -175,7 +452,7 @@ def edit_shot(shot_id: int, body: ShotEdit):
             x.review = body.review
         _forget_shot_map(s, x)
         s.commit()
-        return _shot(x)
+        return _shot(x, m)
 
 
 class NewShot(BaseModel):
@@ -202,7 +479,7 @@ def add_shot(match_id: int, body: NewShot):
         s.flush()
         _forget_shot_map(s, x)
         s.commit()
-        return _shot(x)
+        return _shot(x, m)
 
 
 SPOT_BEFORE_S, SPOT_AFTER_S = 1.5, 0.5   # ball sighting accepted this long around the time a person gave
@@ -226,6 +503,12 @@ def _shot_spot(match_id, t, side):
     with Session(engine) as s:
         m = s.get(Match, match_id)
         pl, pw = m.pitch_l, m.pitch_w
+        if m.first_half_left_team is not None and m.first_half_end_s is not None and m.second_half_start_s is not None:
+            from .periods import goal_sides
+            own = goal_sides(m.first_half_left_team, m.second_half_start_s, pl)(t)[side]
+            goal_x = pl if own == 0 else 0.0
+            xg = float(G.xg(bx, by - pw / 2 + P.W / 2, goal_x))
+            return dict(x=bx, y=by, xg=round(xg, 3), role=role if d <= SHOOTER_MAX_M else -1)
     if not all(xs):
         return dict(x=bx, y=by, xg=None, role=role if d <= SHOOTER_MAX_M else -1)
     goal_x = pl if np.median(xs[side]) < np.median(xs[1 - side]) else 0.0   # a team attacks away from where its shape sits
@@ -249,13 +532,15 @@ def delete_shot(shot_id: int):
 
 
 @app.get("/api/matches/{match_id}/events")
-def events(match_id: int, kind: str | None = None):
+def events(match_id: int, kind: str | None = None, include_break: bool = False):
     with Session(engine) as s:
+        m = _match(s, match_id)
         q = select(Event).where(Event.match_id == match_id).order_by(Event.t)
         if kind:
             q = q.where(Event.kind == kind)
         return [dict(t=e.t, kind=e.kind, side=e.side, from_role=e.from_role, to_role=e.to_role,
-                     x0=e.x0, y0=e.y0, x1=e.x1, y1=e.y1) for e in s.scalars(q)]
+                     x0=e.x0, y0=e.y0, x1=e.x1, y1=e.y1) for e in s.scalars(q)
+                if include_break or db.in_play(e.t, m.first_half_end_s, m.second_half_start_s)]
 
 
 @app.get("/api/matches/{match_id}/video/{which}")
@@ -276,13 +561,94 @@ def player(player_id: int):
         p = s.get(Player, player_id)
         if not p:
             raise HTTPException(404, "player not found")
-        shots = s.scalars(select(Shot).where(Shot.match_id == p.match_id, Shot.side == p.side, Shot.role == p.role).order_by(Shot.t))
-        return _player(p) | dict(match_id=p.match_id, shots=[_shot(x) for x in shots])
+        m = s.get(Match, p.match_id)
+        shots = s.scalars(select(Shot).where(
+            Shot.match_id == p.match_id, Shot.side == p.side, Shot.role == p.role,
+            Shot.t >= p.start_s, Shot.t < p.end_s,
+        ).order_by(Shot.t))
+        return _player(p) | dict(match_id=p.match_id, shots=[_shot(x, m) for x in shots
+                                    if db.in_play(x.t, m.first_half_end_s, m.second_half_start_s)])
 
 
 class PlayerEdit(BaseModel):
     name: str | None = None
     number: int | None = None
+
+
+class SubstitutionIn(BaseModel):
+    time_s: float = Field(gt=0)
+    player_out_id: int = Field(gt=0)
+    player_in_name: str = Field(min_length=1, max_length=120)
+    player_in_number: int | None = Field(None, ge=0, le=99)
+
+
+@app.post("/api/matches/{match_id}/substitutions")
+def add_substitution(match_id: int, body: SubstitutionIn):
+    name = body.player_in_name.strip()
+    if not name:
+        raise HTTPException(422, "enter the incoming player's name")
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        if body.time_s >= m.duration_min * 60:
+            raise HTTPException(422, "substitution time must be before the end of the video")
+        outgoing = s.get(Player, body.player_out_id)
+        if not outgoing or outgoing.match_id != m.id:
+            raise HTTPException(404, "outgoing player not found in this match")
+        if not outgoing.start_s < body.time_s < outgoing.end_s:
+            raise HTTPException(409, "the selected player is not on the pitch at that video time")
+        active = s.scalar(select(Player).where(
+            Player.match_id == m.id, Player.side == outgoing.side, Player.role == outgoing.role,
+            Player.start_s <= body.time_s, Player.end_s > body.time_s,
+        ))
+        if active is None or active.id != outgoing.id:
+            raise HTTPException(409, "the selected role has already changed at that video time")
+        already_on_pitch = s.scalars(select(Player).where(
+            Player.match_id == m.id, Player.side == outgoing.side,
+            Player.start_s <= body.time_s, Player.end_s > body.time_s,
+        )).all()
+        if any(
+            p.id != outgoing.id and (
+                (body.player_in_number is not None and p.number == body.player_in_number) or
+                p.name is not None and p.name.casefold() == name.casefold()
+            )
+            for p in already_on_pitch
+        ):
+            raise HTTPException(409, "the incoming player is already assigned to an active role")
+        end_s = outgoing.end_s
+        outgoing.end_s = body.time_s
+        incoming = Player(
+            match_id=m.id, side=outgoing.side, role=outgoing.role, position=outgoing.position,
+            name=name, number=body.player_in_number, start_s=body.time_s, end_s=end_s,
+            x=outgoing.x, y=outgoing.y, stats={},
+        )
+        s.add(incoming)
+        s.flush()
+        db.recalculate_player_stats(m)
+        s.commit()
+        return _player(incoming)
+
+
+@app.delete("/api/players/{player_id}/substitution")
+def delete_substitution(player_id: int):
+    with Session(engine) as s:
+        incoming = s.get(Player, player_id)
+        if not incoming:
+            raise HTTPException(404, "player appearance not found")
+        if incoming.start_s <= 0:
+            raise HTTPException(409, "a starter appearance cannot be removed")
+        outgoing = s.scalar(select(Player).where(
+            Player.match_id == incoming.match_id, Player.side == incoming.side,
+            Player.role == incoming.role, Player.end_s == incoming.start_s,
+        ))
+        if not outgoing:
+            raise HTTPException(409, "the preceding appearance is missing")
+        outgoing.end_s = incoming.end_s
+        m = s.get(Match, incoming.match_id)
+        s.delete(incoming)
+        s.flush()
+        db.recalculate_player_stats(m)
+        s.commit()
+        return {"deleted": player_id}
 
 
 @app.patch("/api/players/{player_id}")
@@ -304,7 +670,7 @@ def _positions(run_dir):
 
 @lru_cache(maxsize=2)
 def _positions_at(path, mtime):
-    t = pd.read_parquet(path, columns=["kind", "team", "role", "role_frame", "px", "py"])
+    t = pd.read_parquet(path, columns=["t", "kind", "team", "role", "role_frame", "px", "py"])
     return db.player_rows(t)
 
 
@@ -403,8 +769,12 @@ def player_heat(player_id: int, nx: int = Query(21, ge=4, le=105), ny: int = Que
             raise HTTPException(404, "player not found")
         mt = s.get(Match, p.match_id)
         run, side, role, pl, pw = mt.run_dir, p.side, p.role, mt.pitch_l, mt.pitch_w
+        start_s, end_s = p.start_s, p.end_s
+        first_end, second_start, first_left = mt.first_half_end_s, mt.second_half_start_s, mt.first_half_left_team
     rows = _positions(run)
-    r = rows[(rows.team == side) & (rows.role == role)]
+    r = rows[(rows.team == side) & (rows.role == role) & (rows.t >= start_s) & (rows.t < end_s)]
+    r = db.playing_rows(r, first_end, second_start)
+    r = db.normalized_coordinates(r, first_end, second_start, first_left, pl, pw, [("px", "py")])
     h, _, _ = np.histogram2d(r.px, r.py, bins=(nx, ny), range=((0, pl), (0, pw)))
     total = h.sum()
     return dict(nx=nx, ny=ny, cells=(h / total).round(4).T.tolist() if total else [[0] * nx] * ny)
@@ -421,24 +791,41 @@ def player_map(player_id: int, kind: str):
             raise HTTPException(404, "player not found")
         m = s.get(Match, p.match_id)
         run, color = Path(m.run_dir), m.teams[p.side].color
-        cache = run / "platform" / f"{p.side}_{p.role}_{kind}.png"
+        first_end, second_start = m.first_half_end_s, m.second_half_start_s
+        first_left, length, width = m.first_half_left_team, m.pitch_l, m.pitch_w
+        period_key = f"_{first_end:g}_{second_start:g}" if first_end is not None and second_start is not None else ""
+        direction_key = f"_left{first_left}" if first_left is not None and period_key else ""
+        cache = run / "platform" / f"{p.id}_{p.start_s:g}_{p.end_s:g}{period_key}{direction_key}_{kind}.png"
         if cache.exists():
             return FileResponse(cache)
-        ev = s.scalars(select(Event).where(Event.match_id == p.match_id, Event.side == p.side, Event.from_role == p.role,
-                                           Event.kind.in_(("pass", "turnover")), Event.x0.is_not(None), Event.x1.is_not(None)))
-        passes = pd.DataFrame([dict(x0=e.x0, y0=e.y0, x1=e.x1, y1=e.y1, complete=e.kind == "pass") for e in ev],
-                              columns=["x0", "y0", "x1", "y1", "complete"])
-        shots = pd.DataFrame([dict(x=x.x, y=x.y, outcome=x.outcome, xg=x.xg) for x in
-                              s.scalars(select(Shot).where(Shot.match_id == p.match_id, Shot.side == p.side, Shot.role == p.role, Shot.x.is_not(None),
-                                                                   Shot.review.is_distinct_from("rejected")))],
-                             columns=["x", "y", "outcome", "xg"])
-        side, role = p.side, p.role
+        ev = s.scalars(select(Event).where(
+            Event.match_id == p.match_id, Event.side == p.side, Event.from_role == p.role,
+            Event.t >= p.start_s, Event.t < p.end_s, Event.kind.in_(("pass", "turnover")),
+            Event.x0.is_not(None), Event.x1.is_not(None),
+        ))
+        passes = pd.DataFrame([dict(t=e.t, x0=e.x0, y0=e.y0, x1=e.x1, y1=e.y1, complete=e.kind == "pass") for e in ev
+                               if db.in_play(e.t, first_end, second_start)],
+                              columns=["t", "x0", "y0", "x1", "y1", "complete"])
+        shots = pd.DataFrame([dict(t=x.t, x=x.x, y=x.y, outcome=x.outcome, xg=db.shot_xg(x, m)) for x in
+                              s.scalars(select(Shot).where(
+                                  Shot.match_id == p.match_id, Shot.side == p.side, Shot.role == p.role,
+                                  Shot.t >= p.start_s, Shot.t < p.end_s, Shot.x.is_not(None),
+                                  Shot.review.is_distinct_from("rejected"),
+                              )) if db.in_play(x.t, first_end, second_start)],
+                             columns=["t", "x", "y", "outcome", "xg"])
+        passes = db.normalized_coordinates(passes, first_end, second_start, first_left, length, width,
+                                          [("x0", "y0"), ("x1", "y1")])
+        shots = db.normalized_coordinates(shots, first_end, second_start, first_left, length, width, [("x", "y")])
+        side, role, start_s, end_s = p.side, p.role, p.start_s, p.end_s
     import matplotlib.pyplot as plt
     from . import maps
     fig, ax = plt.subplots(figsize=(6, 4), facecolor="#111")
     if kind == "heat":
         rows = _positions(str(run))
-        maps.heatmap(ax, rows[(rows.team == side) & (rows.role == role)][["px", "py"]].values[::3], color)
+        rows = rows[(rows.team == side) & (rows.role == role) & (rows.t >= start_s) & (rows.t < end_s)]
+        rows = db.playing_rows(rows, first_end, second_start)
+        rows = db.normalized_coordinates(rows, first_end, second_start, first_left, length, width, [("px", "py")])
+        maps.heatmap(ax, rows[["px", "py"]].values[::3], color)
     elif kind == "passes":
         maps.passmap(ax, passes, color)
     else:
@@ -584,6 +971,7 @@ class CalibIn(BaseModel):
 
 
 @app.post("/api/matches/{match_id}/calibration")
+@_serialize_match_mutation
 def set_calibration(match_id: int, body: CalibIn):
     """Save the user's pitch points and re-calibrate the match in the background."""
     import cv2, subprocess, sys
@@ -929,11 +1317,18 @@ def _job(job_id):
 
 @app.put("/api/uploads")
 async def upload(request: Request, filename: str = Query(..., max_length=200), title: str | None = Query(None, max_length=120),
-                 played_on: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+                 played_on: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+                 acta_url: str | None = Query(None, max_length=2048)):
     """The video is the raw request body, streamed to disk (no multipart: that would buffer in /tmp)."""
     from . import process as PR
+    if acta_url:
+        from .acta import ActaURLInvalid, _url
+        try:
+            acta_url, _ = _url(acta_url)
+        except ActaURLInvalid as e:
+            raise HTTPException(422, str(e)) from e
     try:
-        job = PR.new_job(filename, title, played_on)
+        job = PR.new_job(filename, title, played_on, acta_url)
     except ValueError as e:
         raise HTTPException(400, str(e))
     dest = db.ROOT / job["video"]

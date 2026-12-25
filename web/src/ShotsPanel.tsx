@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, clock, OUTCOMES, type Match, type Review, type Shot } from './api'
+import { api, clock, inPlay, OUTCOMES, type Match, type Review, type Shot } from './api'
 
 type Props = { match: Match; onChanged: () => void; onWatch: (t: number) => void; videoTime: () => number | null }
 type Draft = { t: number; side: number; role: number; outcome: string }
@@ -24,7 +24,7 @@ function ShotForm({ m, draft, setDraft, videoTime, busy, label, onSave, onCancel
       <label>Player
         <select value={draft.role} onChange={e => setDraft({ ...draft, role: Number(e.target.value) })}>
           <option value={-1}>Unknown player</option>
-          {m.players.filter(p => p.side === draft.side).map(p =>
+          {m.players.filter(p => p.side === draft.side && p.start_s <= draft.t && draft.t < p.end_s).map(p =>
             <option key={p.id} value={p.role}>{(p.number != null ? `#${p.number} ` : '') + (p.name ?? p.position)}</option>)}
         </select>
       </label>
@@ -54,7 +54,7 @@ export default function ShotsPanel({ match: m, onChanged, onWatch, videoTime }: 
   const [error, setError] = useState('')
 
   const who = (s: Shot) => {
-    const p = m.players.find(p => p.side === s.side && p.role === s.role)
+    const p = m.players.find(p => p.side === s.side && p.role === s.role && p.start_s <= s.t && s.t < p.end_s)
     return p ? (p.number != null ? `#${p.number} ` : '') + (p.name ?? p.position) : 'Unknown player'
   }
   const run = async (f: () => Promise<unknown>) => {
@@ -108,7 +108,7 @@ export default function ShotsPanel({ match: m, onChanged, onWatch, videoTime }: 
             </tr>
           ) : (
             <tr key={s.id} className={s.review ?? 'open'}>
-              <td className="num dim">{clock(s.t)}</td>
+              <td className="num dim">{clock(s.t)}{!inPlay(m, s.t) && <span className="tag">half-time · excluded</span>}</td>
               <td className="dim"><span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
                 <i className="swatch" style={{ background: `var(--team-${s.side})` }} />{m.teams[s.side].name}</span></td>
               <td className="dim">{who(s)}{s.source === 'human' && <span className="tag">added</span>}{s.edited && <span className="tag">edited</span>}</td>

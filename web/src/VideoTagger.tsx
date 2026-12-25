@@ -108,7 +108,7 @@ export default function VideoTagger({ match: m, video, onChanged, onOpen }: {
             <select value={draft.role} disabled={draft.side === null} aria-label="Player (optional)"
                     onChange={e => setDraft({ ...draft, role: Number(e.target.value) })}>
               <option value={-1}>{draft.side === null ? 'Pick a team first' : 'Unknown player (optional)'}</option>
-              {draft.side !== null && m.players.filter(p => p.side === draft.side).map(p =>
+              {draft.side !== null && m.players.filter(p => p.side === draft.side && p.start_s <= draft.t && draft.t < p.end_s).map(p =>
                 <option key={p.id} value={p.role}>{(p.number != null ? `#${p.number} ` : '') + (p.name ?? p.position)}</option>)}
             </select>
             <span className="spacer" />

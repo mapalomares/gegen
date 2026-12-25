@@ -111,7 +111,7 @@ def all_jobs():
     return sorted(out, key=lambda j: j["created"], reverse=True)
 
 
-def new_job(filename, title=None, played_on=None):
+def new_job(filename, title=None, played_on=None, acta_url=None):
     job_id = uuid.uuid4().hex[:12]
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename).name)[:80] or "match.mp4"
     if Path(safe).suffix.lower() not in VIDEO_EXT:
@@ -119,7 +119,7 @@ def new_job(filename, title=None, played_on=None):
     (UPLOADS / job_id).mkdir(parents=True, exist_ok=True)
     JOBS.mkdir(parents=True, exist_ok=True)
     job = dict(id=job_id, state="uploading", created=time.time(), filename=Path(filename).name,
-               title=(title or Path(filename).stem.replace("_", " ").strip())[:120], played_on=played_on,
+               title=(title or Path(filename).stem.replace("_", " ").strip())[:120], played_on=played_on, acta_url=acta_url,
                video=str((UPLOADS / job_id / safe).relative_to(db.ROOT)), run=f"runs/up_{job_id}",
                stages=[dict(key=k, label=l, detail=d, state="pending", progress=0.0) for k, l, d, _ in STAGES],
                stage=None, progress=0.0, eta_s=None, message="Uploading…", error=None, warnings=[], match_id=None, log=[])
@@ -288,7 +288,14 @@ class Runner:
             else:
                 self.stage(key, "running", estimate(time.time() - state["since"], EST_PER_VIDEO_S[key] * max(self.duration, 60)))
 
-        self.sub(["-m", "gegen.run", self.job["video"], "--out", self.job["run"], "--no-video", "--fast"], tick)
+        args = ["-m", "gegen.run", self.job["video"], "--out", self.job["run"], "--no-video", "--fast"]
+        import torch
+        if not torch.cuda.is_available():
+            args.append("--no-auto-calib")
+            warning = "Automatic pitch mapping requires an NVIDIA CUDA GPU; set pitch points manually from the match page."
+            if warning not in self.job["warnings"]:
+                self.job["warnings"].append(warning)
+        self.sub(args, tick)
         for k in ("detect", "track", "pitch", "stats"):
             self.stage(k, "skipped" if k == "pitch" and not (self.run_dir / "camera.parquet").exists() else "done")
         if not (self.run_dir / "stats.json").exists():
@@ -314,7 +321,34 @@ class Runner:
         stats = json.loads((self.run_dir / "stats.json").read_text())
         light, dark = light_dark(stats) if stats.get("team_colors") else ("Team B", "Team A")
         self.job["match_id"] = db.import_run(self.run_dir, self.job["title"], light, dark, self.job.get("played_on"))
+        if self.job.get("acta_url"):
+            self.import_acta()
         self.stage("import", "done")
+
+    def import_acta(self):
+        from sqlalchemy.orm import Session
+        from .acta import ActaError, fetch
+
+        with Session(db.engine) as s:
+            match = s.get(db.Match, self.job["match_id"])
+            if match is None:
+                raise RuntimeError("The imported match could not be found.")
+            if match.acta_report is not None:
+                return
+            match.acta_url = self.job["acta_url"]
+            s.commit()
+        try:
+            url, report = fetch(self.job["acta_url"])
+        except ActaError as e:
+            self.job["warnings"].append(f"RFFM report could not be loaded: {e} Open the RFFM acta tab to retry.")
+            return
+        with Session(db.engine) as s:
+            match = s.get(db.Match, self.job["match_id"])
+            if match is None:
+                raise RuntimeError("The imported match could not be found.")
+            if match.acta_report is None and match.acta_url == self.job["acta_url"]:
+                match.acta_url, match.acta_report = url, report
+                s.commit()
 
     def go(self):
         self.run_dir.mkdir(parents=True, exist_ok=True)

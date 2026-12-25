@@ -15,7 +15,11 @@ the rest: who was where, who had the ball, every shot, and how each player playe
 - **Player cards**: heatmap, passes, shots, distance and top speed
 - **Team stats**: possession, passes, shots, progressive passes, ball lost, pressing
 - **Match momentum and a shot list**: click any moment to jump to it in the video
+- **Events**: review recorded passes, turnovers, contested touches, shots, substitutions and half-time markers in time order; filter by type or team and jump to the video. Events during the break and rejected shots are labelled and do not count in match statistics. Official acta minutes are not automatically linked to video time; possession and pressure totals are estimates rather than event lists.
 - **Shot review**: confirm, fix or add shots in a click; the stats update as you go
+- **RFFM match reports**: optionally enter the public acta URL when uploading a video, or load it later from the match's RFFM acta tab. Official starters, substitutes, goals and cards can then be compared with the analysis. When team names match the acta, the score displays the official home team first; otherwise detection order is used. If RFFM is unavailable, processing continues and the tab lets you retry.
+- **Manual substitutions**: mark the video time and players in/out to split role-based stats by appearance
+- **Half-time**: pause the video at the end of the first half and at the start of the second, and mark both above the video. The interval between them is excluded from team and player statistics, maps and reports; its video and detections remain available for review. Optionally select the team defending the goal to the camera's left in the first half: Gegen reverses ends for the second half, recalculates events and aligns aggregate maps. Spatial pass statistics show how many passes have pitch coordinates; calibrate the pitch when coverage is poor. Clearing either marker restores the full-video statistics.
 
 | | |
 |---|---|

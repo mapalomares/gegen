@@ -54,7 +54,8 @@ export function Tooltip({ tip }: { tip: Tip }) {
   )
 }
 
-export const playerLabel = (p: Player) => p.name ?? p.position
+export const playerSlot = (p: Player) => `${p.side === 0 ? 'A' : 'B'}-${p.role === 10 ? 'GK' : p.role >= 0 ? p.role + 1 : '?'}`
+export const playerLabel = (p: Player) => p.name ?? (p.number != null ? `#${p.number}` : playerSlot(p))
 
 type Spot = { x: number; y: number; text: string }
 type Placed = { dx: number; dy: number; anchor: 'middle' | 'start' | 'end'; hide?: boolean }
@@ -95,12 +96,12 @@ export function LineupPitch({ players, teams, flips, view, onPick }: {
           const [x, y] = xy[i], at = labels[i]
           const label = playerLabel(p)
           const show = (e: { currentTarget: Element }) => setTip(tipAt(e, wrap, `${label}${p.number != null ? ` · #${p.number}` : ''}`, [
-            ['Team', teams[p.side].name], ['Position', p.position], ['Passes', `${p.stats.passes}/${p.stats.passes_attempted}`],
+            ['Team', teams[p.side].name], ['Role slot', playerSlot(p)], ['Position', p.position], ['Passes', `${p.stats.passes}/${p.stats.passes_attempted}`],
             ['Touches', String(p.stats.touches)], ['Distance', `${p.stats.distance_km} km`],
           ]))
           return (
             <g key={p.id} className="dot" transform={`translate(${x} ${y})`} tabIndex={0} role="button"
-               aria-label={`${label}${p.number != null ? `, number ${p.number}` : ''}, ${teams[p.side].name}. Open player`}
+               aria-label={`${label}${p.number != null ? `, number ${p.number}` : ''}, role slot ${playerSlot(p)}, ${teams[p.side].name}. Open player`}
                onClick={() => onPick(p)} onKeyDown={e => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onPick(p))}
                onMouseEnter={show} onFocus={show} onBlur={() => setTip(null)}>
               <circle className="hit" r={r + 2.2} fill="transparent" />

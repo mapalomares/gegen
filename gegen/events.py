@@ -425,7 +425,7 @@ def possession_by_shape(df, dead=()):
     return pd.DataFrame(rows, columns=["team", "t0", "t1"])
 
 
-def zone_passes(ev, df):
+def zone_passes(ev, df, sides=None, pitch=None, marks=None):
     """Completed passes into the opponent's final third (from outside it), into the penalty box, and progressive
     passes (10 m+ forward), per team.
     Needs pitch coords on events (x0, x1, y1). Returns {team: {"final_third_entries": n, "passes_into_box": n}}."""
@@ -433,13 +433,15 @@ def zone_passes(ev, df):
     p = ev[(ev.kind == "pass")].dropna(subset=["x0", "x1"]) if "x1" in ev else ev.iloc[:0]
     if p.empty:
         return {}
-    sides = own_goals(df)
+    sides = sides or own_goals(df)
     own = np.array([sides(t).get(tm, 0.0) for t, tm in zip(p.t, p.team)])
     from .pitch import L, W
+    L, W = pitch or (L, W)
     x0 = np.where(own == 0.0, p.x0, L - p.x0)
     x1, y1 = np.where(own == 0.0, p.x1, L - p.x1), np.where(own == 0.0, p.y1, W - p.y1)
     third = 2 * L / 3
-    f3, box = (x1 >= third) & (x0 < third), (x1 >= L - P.MARK["box_d"]) & (np.abs(y1 - W / 2) <= P.MARK["box_w"] / 2)
+    marks = marks or P.MARK
+    f3, box = (x1 >= third) & (x0 < third), (x1 >= L - marks["box_d"]) & (np.abs(y1 - W / 2) <= marks["box_w"] / 2)
     prog = (x1 - x0) >= 10   # moves the ball 10 m+ towards the opponent's goal
     return {int(k): dict(final_third_entries=int(f3[p.team.values == k].sum()), passes_into_box=int(box[p.team.values == k].sum()),
                          progressive_passes=int(prog[p.team.values == k].sum()))
@@ -473,7 +475,7 @@ def shape_margin(df):
     return t.values[ok], d.values[ok]
 
 
-def keep_in_possession(ev, df):
+def keep_in_possession(ev, df, sides=None):
     """Drop passes made by the team that clearly doesn't have the ball (by team shape): pressers nicking the
     ball's path get strung into fake passes. Borderline or unknown shape: keep the pass."""
     tt, d = shape_margin(df)
@@ -487,7 +489,7 @@ def keep_in_possession(ev, df):
     bad = np.isin(ev.kind.values, FILTER_KINDS) & (holder >= 0) & (holder != ev.team.values)
     if "x0" in ev and FILTER_SPARE_FINAL_THIRD:   # deep in attack the defending block fools the shape signal
         from .goals import own_goals
-        sides = own_goals(df)
+        sides = sides or own_goals(df)
         own = np.array([sides(t).get(tm, 0.0) for t, tm in zip(ev.t.values, ev.team.values)])
         from .pitch import L
         ax0 = np.where(own == 0.0, ev.x0.values, L - ev.x0.values)
@@ -500,15 +502,23 @@ PRESS_R_M = 3.0       # an opponent within this distance of the player on the ba
 PRESS_CLOSE_M = 2.5   # ...who closed in by at least this much during the touch = one pressure (StatsBomb "Pressure")
 
 
-def pressures(df, segs):
+def pressures(df, segs, optimized=False):
     """Pressures per team (approximate: team totals ~25% off StatsBomb on the two benchmark matches, Brazil v Korea
     over-counts Brazil; single events match poorly).
     One per live touch: some opponent ends within PRESS_R_M of the player on the ball, having closed in by
     PRESS_CLOSE_M. Returns [(t, pressing team)]."""
     p = df[(df.kind == "player") & (df.team >= 0) & df.px.notna()]
+    if optimized:
+        p = p.assign(_input_order=np.arange(len(p))).sort_values("t", kind="stable")
+        times = p.t.to_numpy()
     out = []
     for s in segs:
-        w = p[(p.t >= s["t0"] - 0.2) & (p.t <= s["t1"] + 0.2)]
+        if optimized:
+            lo = np.searchsorted(times, s["t0"] - 0.2, side="left")
+            hi = np.searchsorted(times, s["t1"] + 0.2, side="right")
+            w = p.iloc[lo:hi].sort_values("_input_order")
+        else:
+            w = p[(p.t >= s["t0"] - 0.2) & (p.t <= s["t1"] + 0.2)]
         c = w[w.id == s["id"]].set_index("frame")[["px", "py"]]
         o = w[(w.team == 1 - s["team"]) & w.frame.isin(c.index)]
         if c.empty or o.empty:

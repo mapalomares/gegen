@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { api, clock, SHARE, type Match } from './api'
+import { api, clock, inPlay, SHARE, type Match } from './api'
 import type { Player } from './api'
 import TacticalView, { DEFAULT_OPTIONS, type TacticalOptions } from './TacticalView'
 import { L, W } from './Pitch'
@@ -181,13 +181,13 @@ export default function VideoPlayer({ match: m, media, setMedia, video, onChange
     bar.current!.setPointerCapture(e.pointerId)
     seek(at(e.clientX).t)
   }
-  const shots = m.shots.filter(s => s.review !== 'rejected')
+  const shots = m.shots.filter(s => s.review !== 'rejected' && inPlay(m, s.t))
   const pct = (x: number) => `${Math.min(100, (100 * x) / Math.max(dur, 1))}%`
   const showControls = !playing || !idle || tagging || hover !== null || promptId !== null
   const prompted = m.shots.find(s => s.id === promptId && s.review === null)
   const checkPrompt = (now: number) => {
     if (!asking || promptId !== null || tagging) return
-    const s = m.shots.find(x => x.review === null && !later.current.has(x.id)
+    const s = m.shots.find(x => x.review === null && inPlay(m, x.t) && !later.current.has(x.id)
       && now >= x.t + PROMPT_AFTER_S && now < x.t + PROMPT_AFTER_S + PROMPT_WINDOW_S)
     if (s) { video.current?.pause(); setPromptId(s.id) }
   }
@@ -315,7 +315,7 @@ export default function VideoPlayer({ match: m, media, setMedia, video, onChange
           <span className="spacer" />
           {!SHARE && <button className="pc ask" aria-pressed={asking} onClick={() => setAsk(!asking)}
                   title="Ask me to confirm unreviewed shots and goals while I watch">
-            Review {asking ? 'on' : 'off'}{asking && m.shots.some(s => s.review === null) ? ` · ${m.shots.filter(s => s.review === null).length}` : ''}
+            Review {asking ? 'on' : 'off'}{asking && m.shots.some(s => s.review === null && inPlay(m, s.t)) ? ` · ${m.shots.filter(s => s.review === null && inPlay(m, s.t)).length}` : ''}
           </button>}
           <button className="pc mute" onClick={() => setMuted(x => !x)} aria-label={muted ? 'Unmute' : 'Mute'} title="Mute (M)"><Ico d={muted || volume === 0 ? I.mute : I.vol} /></button>
           <input className="vol" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label="Volume"

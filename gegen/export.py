@@ -16,11 +16,17 @@ def clock(t):
     return f"{int(t // 60)}:{int(t % 60):02d}"
 
 
+def in_play(m, t):
+    from .db import in_play as active
+    return active(t, m.get("first_half_end_s"), m.get("second_half_start_s"))
+
+
 def tables(m):
     """The report as named tables (header row first), from the dict gegen.api.match returns. Rejected shots are left out."""
     team = [t["name"] for t in m["teams"]]
+    order = [1, 0] if m.get("home_side") == 1 else [0, 1]
     who = {(p["side"], p["role"]): p["name"] or p["position"] for p in m["players"]}
-    teams = [["", *team]] + [[label, *(t["stats"].get(k, "") for t in m["teams"])]
+    teams = [["", *(team[side] for side in order)]] + [[label, *(m["teams"][side]["stats"].get(k, "") for side in order)]
                              for k, label in TEAM_ROWS if any(k in t["stats"] for t in m["teams"])]
     players = [["Team", "Player", "Position", *(label for _, label in PLAYER_COLS)]] + [
         [team[p["side"]], p["name"] or "", p["position"], *(p["stats"].get(k, "") for k, _ in PLAYER_COLS)]
@@ -28,7 +34,7 @@ def tables(m):
     shots = [["Time", "Team", "Player", "Outcome", "xG", "Checked by you"]] + [
         [clock(s["t"]), team[s["side"]], who.get((s["side"], s["role"]), "unknown"), s["outcome"], s["xg"] if s["xg"] is not None else "",
          "yes" if s["review"] == "confirmed" else "no"]
-        for s in m["shots"] if s["review"] != "rejected"]
+        for s in m["shots"] if s["review"] != "rejected" and in_play(m, s["t"])]
     return {"Teams": teams, "Players": players, "Shots": shots}
 
 
@@ -92,6 +98,9 @@ def team_colours(teams):
 
 def flips(m, L):
     """Each team attacks left to right: mirror the team whose keeper (or average player) sits on the right."""
+    if (m.get("first_half_left_team") is not None and m.get("first_half_end_s") is not None
+            and m.get("second_half_start_s") is not None):
+        return [side != m["first_half_left_team"] for side in (0, 1)]
     out = []
     for side in (0, 1):
         ps = [p for p in m["players"] if p["side"] == side]
@@ -170,7 +179,7 @@ def pdf(m, maps=None):
     from matplotlib.backends.backend_pdf import PdfPages
 
     t = tables(m)
-    a, b = m["teams"]
+    a, b = ([m["teams"][1], m["teams"][0]] if m.get("home_side") == 1 else m["teams"])
     out = io.BytesIO()
 
     def page(title):
@@ -217,6 +226,7 @@ def pdf(m, maps=None):
                 fig.text(0.94, 0.95, "attacking direction →", ha="right", fontsize=8, color="#666")
                 for j, p in enumerate(ps[i:i + per_page]):
                     shots = [x for x in m["shots"] if x["side"] == side and x["role"] == p["role"] and x["review"] != "rejected"
+                             and p.get("start_s", 0) <= x["t"] < p.get("end_s", float("inf")) and in_play(m, x["t"])
                              and not x.get("edited") and x["x"] is not None and x["y"] is not None]
                     top, st = 0.9 - j * 0.215, p["stats"]
                     fig.text(0.06, top, p["name"] or p["position"].capitalize(), fontsize=11, weight="bold")

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { api, clock, importMatch, SHARE, type Calibration, type Match, type MatchSummary, type Player } from './api'
-import { L, LineupPitch, playerLabel, setPitch, teamVar } from './Pitch'
+import { api, clock, importMatch, inPlay, SHARE, type Calibration, type Match, type MatchSummary, type Player } from './api'
+import { L, LineupPitch, playerLabel, playerSlot, setPitch, teamVar } from './Pitch'
 import PlayerModal from './PlayerModal'
+import SubstitutionsPanel from './SubstitutionsPanel'
 import CalibrationDialog from './CalibrationDialog'
 import PitchCheckDialog from './PitchCheckDialog'
 import ShotsPanel from './ShotsPanel'
@@ -12,6 +13,8 @@ import BallLabel from './BallLabel'
 import PitchLabel from './PitchLabel'
 import FrameLabel from './FrameLabel'
 import Uploads, { ProcessingBadge } from './Uploads'
+import ActaPanel from './ActaPanel'
+import EventsPanel from './EventsPanel'
 
 const route = () => Number(location.hash.match(/^#\/match\/(\d+)/)?.[1]) || null
 export default function App() {
@@ -96,15 +99,18 @@ function MatchList() {
           <table className="match-table">
             <thead><tr><th style={{ width: 130 }}>Date</th><th>Match</th><th style={{ width: 140 }}>Analysed</th>{!SHARE && <th style={{ width: 150 }}>Shot review</th>}{!SHARE && <th style={{ width: 170 }}>Export</th>}</tr></thead>
             <tbody>
-              {list.map(m => (
+              {list.map(m => {
+                const home = m.home_side === 1 ? m.teams[1] : m.teams[0]
+                const away = m.teams[1 - home.side]
+                return (
                 <tr key={m.id} onClick={() => (location.hash = `#/match/${m.id}`)}>
                   <td className="ink-2 num">{m.played_on ?? '—'}</td>
                   <td>
                     <a href={`#/match/${m.id}`} className="fixture" style={{ textDecoration: 'none' }} onClick={e => e.stopPropagation()}
-                       aria-label={`${m.teams[0].name} ${m.teams[0].goals}, ${m.teams[1].name} ${m.teams[1].goals}`}>
-                      <span className="home">{m.teams[0].name}<i className="kit" style={{ background: m.teams[0].color }} /></span>
-                      <span className="score num">{m.teams[0].goals} – {m.teams[1].goals}</span>
-                      <span className="away"><i className="kit" style={{ background: m.teams[1].color }} />{m.teams[1].name}</span>
+                       aria-label={`${home.name} ${home.goals}, ${away.name} ${away.goals}`}>
+                      <span className="home">{home.name}<i className="kit" style={{ background: home.color }} /></span>
+                      <span className="score num">{home.goals} – {away.goals}</span>
+                      <span className="away"><i className="kit" style={{ background: away.color }} />{away.name}</span>
                     </a>
                     <div className="match-title small muted">{m.title}</div>
                   </td>
@@ -116,7 +122,7 @@ function MatchList() {
                     <a href={api.exportMatch(m.id, false)} download title="The same without the original video: much smaller">without</a>
                   </td>}
                 </tr>
-              ))}
+              )})}
             </tbody>
           </table>
         )}
@@ -134,8 +140,11 @@ const TEAM_ROWS: [string, string, string?, boolean?, boolean?][] = [   // key, l
 const KEY_STATS = ['possession_pct', 'shots', 'shots_on_target', 'passes', 'pass_completion_pct', 'passes_into_box', 'progressive_passes', 'turnovers']
 
 // each team on its own pitch attacks left to right: mirror the team whose keeper sits on the right
+const startingPlayers = (players: Player[]) => players.filter(p => p.start_s <= 0 && p.end_s > 0)
 const flipsOf = (m: Match) => [0, 1].map(side => {
-  const ps = m.players.filter(p => p.side === side), gk = ps.find(p => p.role === 10)
+  if (m.first_half_left_team != null && m.first_half_end_s != null && m.second_half_start_s != null)
+    return side !== m.first_half_left_team
+  const ps = startingPlayers(m.players).filter(p => p.side === side), gk = ps.find(p => p.role === 10)
   return (gk ? gk.x : ps.reduce((a, p) => a + p.x, 0) / Math.max(ps.length, 1)) > L / 2
 })
 
@@ -175,32 +184,42 @@ const Crest = ({ side, name }: { side: number; name: string }) => (
   </span>
 )
 
-function StatRows({ m, keys }: { m: Match; keys?: string[] }) {
+function StatRows({ m, keys, sides = [0, 1] }: { m: Match; keys?: string[]; sides?: [number, number] }) {
+  const [left, right] = sides
   return <>{TEAM_ROWS.filter(([k]) => k in m.teams[0].stats && (!keys || keys.includes(k))).map(([k, label, unit = '', approx, low]) => {
-    const a = Number(m.teams[0].stats[k] ?? 0), b = Number(m.teams[1].stats[k] ?? 0), top = Math.max(a, b) || 1
+    const a = Number(m.teams[left].stats[k] ?? 0), b = Number(m.teams[right].stats[k] ?? 0), top = Math.max(a, b) || 1
     const aw = low ? a < b : a > b, bw = low ? b < a : b > a
     return (
       <div key={k} className="stat">
         <div className="stat-row">
-          <span className={`v num ${aw ? 'win' : ''}`} style={aw ? { background: teamVar(0), color: 'var(--on-team-0)' } : undefined}>{a}{unit}</span>
+          <span className={`v num ${aw ? 'win' : ''}`} style={aw ? { background: teamVar(left), color: `var(--on-team-${left})` } : undefined}>{a}{unit}</span>
           <span className="lbl">{label}{approx && <span className="approx"> (approx.)</span>}</span>
-          <span className={`v num ${bw ? 'win' : ''}`} style={bw ? { background: teamVar(1), color: 'var(--on-team-1)' } : undefined}>{b}{unit}</span>
+          <span className={`v num ${bw ? 'win' : ''}`} style={bw ? { background: teamVar(right), color: `var(--on-team-${right})` } : undefined}>{b}{unit}</span>
         </div>
         <div className="stat-bars" aria-hidden>
-          <div><i style={{ width: `${(100 * a) / top}%`, background: teamVar(0), opacity: aw ? 1 : 0.35 }} /></div>
-          <div><i style={{ width: `${(100 * b) / top}%`, background: teamVar(1), opacity: bw ? 1 : 0.35 }} /></div>
+          <div><i style={{ width: `${(100 * a) / top}%`, background: teamVar(left), opacity: aw ? 1 : 0.35 }} /></div>
+          <div><i style={{ width: `${(100 * b) / top}%`, background: teamVar(right), opacity: bw ? 1 : 0.35 }} /></div>
         </div>
       </div>
     )
   })}</>
 }
 
-type Tab = 'overview' | 'stats' | 'lineups' | 'shots'
+type Tab = 'overview' | 'stats' | 'lineups' | 'acta' | 'shots' | 'events'
 
 function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }) {
   const [m, setM] = useState<Match | null>(null)
   const [error, setError] = useState('')
   const [picked, setPicked] = useState<Player | null>(null)
+  const [renamingTeams, setRenamingTeams] = useState(false)
+  const [teamNames, setTeamNames] = useState<[string, string]>(['', ''])
+  const [teamNamesError, setTeamNamesError] = useState('')
+  const [savingTeams, setSavingTeams] = useState(false)
+  const [halftimeError, setHalftimeError] = useState('')
+  const [savingHalftime, setSavingHalftime] = useState(false)
+  const [savingDirection, setSavingDirection] = useState(false)
+  const [directionError, setDirectionError] = useState('')
+  const [statsPeriod, setStatsPeriod] = useState<'full' | 'first' | 'second'>('full')
   const [calib, setCalib] = useState<Calibration | null>(null)
   const [calibOpen, setCalibOpen] = useState(false)
   const [checkOpen, setCheckOpen] = useState(false)
@@ -226,9 +245,42 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
 
   setPitch(m.pitch ?? [105, 68])   // before any pitch below is drawn
   const reload = () => api.match(id).then(setM).catch(e => setError(String(e)))
+  const saveTeamNames = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingTeams(true); setTeamNamesError('')
+    try {
+      await api.saveTeamNames(id, teamNames)
+      setM(await api.match(id))
+      setRenamingTeams(false)
+    } catch (e) { setTeamNamesError(String(e)) } finally { setSavingTeams(false) }
+  }
+  const markHalfMarker = async (marker: 'first-end' | 'second-start') => {
+    const t = video.current?.currentTime
+    if (t == null) return
+    setSavingHalftime(true); setHalftimeError('')
+    try {
+      await api.markHalfMarker(id, marker, t)
+      setM(await api.match(id))
+    } catch (e) { setHalftimeError(String(e)) } finally { setSavingHalftime(false) }
+  }
+  const clearHalfMarker = async (marker: 'first-end' | 'second-start') => {
+    setSavingHalftime(true); setHalftimeError('')
+    try {
+      await api.clearHalfMarker(id, marker)
+      setStatsPeriod('full')
+      setM(await api.match(id))
+    } catch (e) { setHalftimeError(String(e)) } finally { setSavingHalftime(false) }
+  }
+  const setDirection = async (value: string) => {
+    setSavingDirection(true); setDirectionError('')
+    try {
+      await api.setDirections(id, value === '' ? null : Number(value))
+      setM(await api.match(id))
+    } catch (e) { setDirectionError(String(e)) } finally { setSavingDirection(false) }
+  }
   const flips = flipsOf(m)
-  const toReview = m.shots.filter(s => s.review === null).length
-  const shots = m.shots.filter(s => s.review !== 'rejected')
+  const toReview = m.shots.filter(s => s.review === null && inPlay(m, s.t)).length
+  const shots = m.shots.filter(s => s.review !== 'rejected' && inPlay(m, s.t))
   const onTarget = shots.filter(s => s.outcome === 'goal' || s.outcome === 'saved').length
   const watch = (t: number) => {
     const v = video.current
@@ -242,15 +294,27 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
     setPicked(null)
   }
   const goals = [0, 1].map(side => shots.filter(s => s.side === side && s.outcome === 'goal'))
-  const TABS: [Tab, string, number?][] = [['overview', 'Overview'], ['stats', 'Stats'], ['lineups', 'Lineups', m.players.length], ...(SHARE ? [] : [['shots', 'Shot review', toReview || undefined] as [Tab, string, number?]])]
+  const displaySides: [number, number] = m.home_side === 1 ? [1, 0] : [0, 1]
+  const statsMatch: Match = statsPeriod === 'full' || !m.period_stats ? m : {
+    ...m,
+    teams: m.teams.map(t => ({ ...t, stats: m.period_stats![statsPeriod][t.side] })),
+  }
+  const TABS: [Tab, string, number?][] = [
+    ['overview', 'Overview'], ['stats', 'Stats'], ['events', 'Events'],
+    ['lineups', 'Lineups', new Set(m.players.map(p => `${p.side}:${p.role}`)).size],
+    ...(!SHARE || m.acta_report ? [['acta', 'RFFM acta'] as [Tab, string]] : []),
+    ...(SHARE ? [] : [['shots', 'Shot review', toReview || undefined] as [Tab, string, number?]]),
+  ]
 
   return (
     <div className="match" style={teamColours(m)}>
       <section className="hero" aria-label="Result">
         <div className="crumbs"><a href="#/">Matches</a><Chevron /><b>{m.title}</b></div>
         <div className="scoreline">
-          {m.teams.map(t => (
-            <div key={t.side} className={`team ${t.side ? 'away' : ''}`} style={{ gridColumn: t.side ? 3 : 1, gridRow: 1 }}>
+          {displaySides.map((side, i) => {
+            const t = m.teams[side]
+            return (
+            <div key={t.side} className={`team ${i ? 'away' : ''}`} style={{ gridColumn: i ? 3 : 1, gridRow: 1 }}>
               <Crest side={t.side} name={t.name} />
               <div>
                 <div className="name">{t.name}</div>
@@ -261,14 +325,14 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
                 </div>
               </div>
             </div>
-          ))}
+          )})}
           <div className="mid" style={{ gridColumn: 2, gridRow: 1 }}>
-            <div className="big num" aria-label={`Score ${goals[0].length} – ${goals[1].length}`}>
-              <span className={goals[0].length < goals[1].length ? 'lo' : ''}>{String(m.teams[0].stats.goals ?? 0)}</span>
+            <div className="big num" aria-label={`Score ${goals[displaySides[0]].length} – ${goals[displaySides[1]].length}`}>
+              <span className={goals[displaySides[0]].length < goals[displaySides[1]].length ? 'lo' : ''}>{String(m.teams[displaySides[0]].stats.goals ?? 0)}</span>
               <span className="dash">–</span>
-              <span className={goals[1].length < goals[0].length ? 'lo' : ''}>{String(m.teams[1].stats.goals ?? 0)}</span>
+              <span className={goals[displaySides[1]].length < goals[displaySides[0]].length ? 'lo' : ''}>{String(m.teams[displaySides[1]].stats.goals ?? 0)}</span>
             </div>
-            <div className="chips"><span className="chip-s num">{m.duration_min < 1 ? `${Math.round(m.duration_min * 60)} s` : `${Math.round(m.duration_min)} min`} analysed</span></div>
+            <div className="chips"><span className="chip-s num">{m.duration_min < 1 ? `${Math.round(m.duration_min * 60)} s` : `${Math.round(m.duration_min)} min`} video</span></div>
           </div>
         </div>
         <div className="meta">
@@ -279,7 +343,23 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
           {m.camera && <span><svg className="i" viewBox="0 0 16 16" aria-hidden><rect x="1.5" y="4" width="9" height="8" rx="1.5" /><path d="M10.5 7l4-2v6l-4-2" /></svg>Camera about {m.camera.height} m high</span>}
           <span>Download <a href={api.report(m.id, 'pdf')} download>PDF</a> · <a href={api.report(m.id, 'xlsx')} download>Excel</a></span>
           {!SHARE && <span title="One compressed file with everything about this match, for Import match on another Gegen">Export match <a href={api.exportMatch(m.id, true)} download>with video</a> · <a href={api.exportMatch(m.id, false)} download>without video</a></span>}
+          {!SHARE && <span><button className="linkish" onClick={() => {
+            setTeamNames([m.teams[0].name, m.teams[1].name])
+            setTeamNamesError('')
+            setRenamingTeams(!renamingTeams)
+          }}>{renamingTeams ? 'Cancel team edit' : 'Edit team names'}</button></span>}
         </div>
+        {renamingTeams && <form className="team-name-form" onSubmit={saveTeamNames}>
+          {m.teams.map((team, i) => <label key={team.side}>{team.side === 0 ? 'Team A' : 'Team B'}
+            <input value={teamNames[i]} maxLength={120} onChange={e => setTeamNames(names => {
+              const next: [string, string] = [...names]
+              next[i] = e.target.value
+              return next
+            })} required />
+          </label>)}
+          <button className="primary" disabled={savingTeams}>{savingTeams ? 'Saving…' : 'Save names'}</button>
+          {teamNamesError && <p className="error small" role="alert">{teamNamesError}</p>}
+        </form>}
         <nav className="pagetabs" role="tablist" aria-label="Match sections">
           {TABS.map(([k, label, n]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{label}{n !== undefined && <span className="count">{n}</span>}</button>
@@ -303,11 +383,39 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
         </p>
       )}
 
-      <div className={`match-grid ${tab === 'shots' ? 'review' : ''}`}>
+      <div className={`match-grid ${tab === 'shots' || tab === 'events' ? 'review' : ''}`}>
         <div className="col-main">
           {m.media.length > 0 && (
             <section className="card" aria-label="Video">
-              <div className="card-head"><h2>Match video</h2><span className="sub keys">Space play · ←/→ 5 s · ,/. frame{SHARE ? '' : ' · S shot · G goal'} · F full screen</span></div>
+              <div className="card-head"><h2>Match video</h2><span className="sub keys">Space play · ←/→ 5 s · ,/. frame{SHARE ? '' : ' · S shot · G goal'} · F full screen</span>
+                {!SHARE && <div className="half-controls head-right">
+                  {m.first_half_end_s != null && <span className="small muted">1st half ends · {clock(m.first_half_end_s)}</span>}
+                  <button className="ghost" onClick={() => markHalfMarker('first-end')} disabled={savingHalftime}>
+                    {savingHalftime ? 'Saving…' : m.first_half_end_s == null ? 'Mark 1st-half end here' : 'Move 1st-half end here'}
+                  </button>
+                  {m.first_half_end_s != null && <button className="ghost" onClick={() => clearHalfMarker('first-end')} disabled={savingHalftime}>Clear 1st</button>}
+                  {m.second_half_start_s != null && <span className="small muted">2nd half starts · {clock(m.second_half_start_s)}</span>}
+                  <button className="ghost" onClick={() => markHalfMarker('second-start')} disabled={savingHalftime}>
+                    {savingHalftime ? 'Saving…' : m.second_half_start_s == null ? 'Mark 2nd-half start here' : 'Move 2nd-half start here'}
+                  </button>
+                  {m.second_half_start_s != null && <button className="ghost" onClick={() => clearHalfMarker('second-start')} disabled={savingHalftime}>Clear 2nd</button>}
+                </div>}
+              </div>
+              {halftimeError && <p className="error small" role="alert" style={{ padding: '0 18px' }}>{halftimeError}</p>}
+              {m.first_half_end_s != null && m.second_half_start_s != null && <p className="muted small" style={{ padding: '0 18px' }}>
+                Half-time {clock(m.first_half_end_s)}–{clock(m.second_half_start_s)} is excluded from match statistics.
+              </p>}
+              {m.first_half_end_s != null && m.second_half_start_s != null && <div className="small" style={{ padding: '0 18px 8px' }}>
+                <label>First half: team defending the goal to the left of the camera{' '}
+                  <select value={m.first_half_left_team ?? ''} disabled={SHARE || savingDirection}
+                          onChange={e => setDirection(e.target.value)}>
+                    <option value="">Automatic estimate</option>
+                    {m.teams.map(team => <option key={team.side} value={team.side}>{team.name}</option>)}
+                  </select>
+                </label>{savingDirection && <span className="muted"> Recalculating match events…</span>}
+                <div className="muted">The teams switch ends for the second half.</div>
+                {directionError && <p className="error" role="alert">{directionError}</p>}
+              </div>}
               <div className="video-wrap">
                 <VideoPlayer match={m} media={media} setMedia={setMedia} video={video} onChanged={reload} onPick={setPicked} />
               </div>
@@ -327,42 +435,59 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
                     <button key={label} role="tab" aria-selected={view === i} onClick={() => setView(i)}>{label}</button>
                   ))}
                 </div></div>
-              <div className="card-body"><LineupPitch players={m.players} teams={m.teams} flips={flips} view={view} onPick={setPicked} /></div>
+              <div className="card-body"><LineupPitch players={startingPlayers(m.players)} teams={m.teams} flips={flips} view={view} onPick={setPicked} /></div>
             </section>
           </>}
 
           {tab === 'stats' && (
             <section className="card">
-              <div className="card-head"><h2>Team stats</h2><span className="sub">From video analysis; shot numbers follow your shot review</span></div>
-              <div className="stat-legend">{m.teams.map(t => <span key={t.side}><i className="swatch" style={{ background: teamVar(t.side) }} />{t.name}</span>)}</div>
-              <StatRows m={m} />
-              <div className="card-body"><Compare m={m} /></div>
+              <div className="card-head"><h2>Team stats</h2><span className="sub">From video analysis; shot numbers follow your shot review</span>
+                <div className="seg head-right" role="tablist" aria-label="Statistics period">
+                  <button role="tab" aria-selected={statsPeriod === 'full'} onClick={() => setStatsPeriod('full')}>Full match</button>
+                  <button role="tab" aria-selected={statsPeriod === 'first'} disabled={!m.period_stats} onClick={() => setStatsPeriod('first')}>1st half</button>
+                  <button role="tab" aria-selected={statsPeriod === 'second'} disabled={!m.period_stats} onClick={() => setStatsPeriod('second')}>2nd half</button>
+                </div>
+              </div>
+              <div className="stat-legend">{displaySides.map(side => {
+                const t = m.teams[side]
+                return <span key={t.side}><i className="swatch" style={{ background: teamVar(t.side) }} />{t.name}</span>
+              })}</div>
+              {statsPeriod !== 'full' && m.period_stats && <p className="muted small" style={{ padding: '0 18px 8px' }}>
+                1st half ends at {clock(m.first_half_end_s!)} · 2nd starts at {clock(m.second_half_start_s!)} · period score {m.period_stats[statsPeriod][displaySides[0]].goals}–{m.period_stats[statsPeriod][displaySides[1]].goals}
+              </p>}
+              {m.period_stats && <p className="muted small" style={{ padding: '0 18px 8px' }}>
+                Spatial pass statistics use {statsMatch.teams.reduce((n, t) => n + Number(t.stats.passes_with_position ?? 0), 0)}
+                {' of '}{statsMatch.teams.reduce((n, t) => n + Number(t.stats.passes ?? 0), 0)} completed passes with pitch coordinates.
+              </p>}
+              <StatRows m={statsMatch} sides={displaySides} />
+              {statsPeriod === 'full' && <div className="card-body"><Compare m={m} sides={displaySides} /></div>}
             </section>
           )}
 
           {tab === 'lineups' && (
             <section className="card">
-              <div className="card-head"><h2>Lineups</h2><span className="sub">Click a player for stats and maps{SHARE ? '' : ' · add names in the player card'}</span>
+              <div className="card-head"><h2>Lineups</h2><span className="sub">Players are mapped to role slots; enter substitutions below to split stats by video time{SHARE ? '' : ' · click a marker to edit names'}</span>
                 <div className="seg head-right" role="tablist" aria-label="Team">
                   {[...m.teams.map(t => t.name), 'Both'].map((label, i) => (
                     <button key={label} role="tab" aria-selected={view === i} onClick={() => setView(i)}>{label}</button>
                   ))}
                 </div></div>
               <div className="card-body">
-                <LineupPitch players={m.players} teams={m.teams} flips={flips} view={view} onPick={setPicked} />
+                <LineupPitch players={startingPlayers(m.players)} teams={m.teams} flips={flips} view={view} onPick={setPicked} />
                 <div className="squads">
                   {m.teams.map(t => (
                     <div key={t.side} className="squad">
                       <h3><i className="swatch" style={{ background: teamVar(t.side) }} />{t.name}</h3>
                       <table>
-                        <thead><tr><th style={{ width: 30 }}>#</th><th>Player</th><th>Passes</th><th>Shots</th><th>km</th></tr></thead>
+                        <thead><tr><th>Video time</th><th style={{ width: 30 }}>#</th><th>Player</th><th>Passes</th><th>Shots</th><th>km</th></tr></thead>
                         <tbody>
-                          {m.players.filter(p => p.side === t.side).sort((a, b) => (a.role === 10 ? -1 : b.role === 10 ? 1 : (flips[t.side] ? b.x - a.x : a.x - b.x)))
+                          {m.players.filter(p => p.side === t.side).sort((a, b) => a.start_s - b.start_s || a.role - b.role)
                             .map(p => (
                               <tr key={p.id} onClick={() => setPicked(p)} tabIndex={0} onKeyDown={e => e.key === 'Enter' && setPicked(p)}
-                                  aria-label={`Open ${playerLabel(p)}`}>
+                                  aria-label={`Open ${playerLabel(p)} (${playerSlot(p)})`}>
+                                <td className="num">{clock(p.start_s)}–{clock(p.end_s)}</td>
                                 <td><span className="shirt" style={{ background: teamVar(t.side), color: `var(--on-team-${t.side})` }}>{p.number ?? '–'}</span></td>
-                                <td className="who">{p.name ?? <span className="ink-2">Unnamed</span>}<span className="pos">{p.position}</span></td>
+                                <td className="who">{p.name ?? <span className="ink-2">Unnamed</span>}<span className="pos">{playerSlot(p)} · {p.position}</span></td>
                                 <td>{p.stats.passes}/{p.stats.passes_attempted}</td>
                                 <td>{p.stats.shots}</td>
                                 <td>{p.stats.distance_km.toFixed(1)}</td>
@@ -370,16 +495,21 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
                             ))}
                         </tbody>
                       </table>
+                      <SubstitutionsPanel match={m} side={t.side}
+                        videoTime={() => video.current?.currentTime ?? null} onChanged={reload} />
                     </div>
                   ))}
                 </div>
               </div>
             </section>
           )}
+          {tab === 'acta' && <ActaPanel match={m} editable={!SHARE} onSaved={reload} />}
         </div>
 
         <div className="col-side">
-          {tab === 'shots' ? (
+          {tab === 'events' ? (
+            <EventsPanel match={m} onWatch={watch} />
+          ) : tab === 'shots' ? (
             <section className="card"><ShotsPanel match={m} onChanged={reload} onWatch={watch} videoTime={() => video.current?.currentTime ?? null} /></section>
           ) : <>
             {tab !== 'stats' && (
@@ -415,6 +545,7 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
 
       {picked && (
         <PlayerModal player={picked} team={m.teams[picked.side]} flip={flips[picked.side]}
+                     secondHalfStart={m.first_half_left_team != null && m.first_half_end_s != null ? m.second_half_start_s : null}
                      onClose={() => setPicked(null)} onSaved={saved} onWatch={watch} />
       )}
     </div>

@@ -105,9 +105,49 @@ video { width: 100%; display: block; background: #000; border-radius: 8px; aspec
 .squad td.who { text-align: left; }
 .squad tbody tr { cursor: pointer; }
 .squad tbody tr:hover { background: var(--wash); }
+.substitutions { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.substitutions > p { margin: 4px 0 10px; }
+.substitution-form { display: grid; grid-template-columns: 1fr 1.2fr 1.2fr auto; gap: 8px; align-items: end; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; }
+.substitution-form label { display: grid; gap: 4px; min-width: 0; font-size: 11px; color: var(--muted); }
+.substitution-form input, .substitution-form select { min-width: 0; width: 100%; }
+.substitution-form .time { display: flex; gap: 6px; }
+.substitution-form .time input { width: 76px; }
+.substitution-list { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.substitution-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; border-top: 1px solid var(--grid); font-size: 12px; }
+.substitution-list .ghost { flex: none; }
+@media (max-width: 900px) { .substitution-form { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 500px) { .substitution-form { grid-template-columns: 1fr; } }
 .shirt { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; font-size: 11px; font-weight: 700; color: var(--on-team); }
 .pos { color: var(--muted); font-size: 12px; margin-left: 6px; }
 @media (max-width: 700px) { .squads { grid-template-columns: 1fr; } }
+
+/* RFFM match report */
+.acta-form { display: flex; align-items: end; gap: 10px; margin-bottom: 16px; }
+.acta-form label { display: grid; flex: 1; gap: 4px; min-width: 0; font-size: 11px; color: var(--muted); }
+.acta-form input { width: 100%; min-width: 0; }
+.acta-meta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+.acta-score { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 14px 0; font-weight: 600; }
+.acta-score b { font-size: 22px; }
+.acta-score-check { text-align: center; font-size: 12px; margin: 0 0 18px; }
+.acta-score-check.match { color: var(--good); }
+.acta-score-check.different { color: var(--critical); }
+.acta-teams { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.acta-team h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 8px 8px; }
+.acta-team table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.acta-team th { text-align: left; font-size: 11px; font-weight: 500; color: var(--muted); padding: 4px 8px; }
+.acta-team td { padding: 6px 8px; border-top: 1px solid var(--grid); }
+.acta-events { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+.acta-event-group { margin-top: 12px; }
+.acta-event-group h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 6px; }
+.acta-event-group ul { list-style: none; margin: 0; padding: 0; }
+.acta-event-group li { padding: 5px 0; border-top: 1px solid var(--grid); font-size: 12px; }
+.acta-event-group p { margin: 0; }
+@media (max-width: 700px) {
+  .acta-form { align-items: stretch; flex-direction: column; }
+  .acta-teams { grid-template-columns: 1fr; }
+  .acta-score { gap: 8px; font-size: 12px; }
+  .acta-events { gap: 8px; }
+}
 
 /* modal */
 .modal { width: min(980px, 96vw); max-height: 94vh; padding: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
@@ -148,6 +188,9 @@ video { width: 100%; display: block; background: #000; border-radius: 8px; aspec
 .shot-form .time { display: flex; gap: 6px; }
 .shots-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table-scroll { overflow-x: auto; }
+.event-filters { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 16px; }
+.event-filters label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.event-list { max-height: 65vh; overflow: auto; }
 .shots-table th { text-align: left; font-size: 11px; font-weight: 500; color: var(--muted); padding: 8px 8px; border-bottom: 1px solid var(--border); }
 .shots-table td { padding: 8px 8px; border-bottom: 1px solid var(--grid); vertical-align: middle; }
 .shots-table tr:hover td { background: var(--wash); }
@@ -480,6 +523,9 @@ main { max-width: 1312px; margin: 0 auto; padding: 24px 24px 64px; }
 .hero .meta { display: flex; justify-content: center; gap: 24px; margin-top: 22px; font-size: 12.5px; color: var(--muted); }
 .hero .meta span { display: inline-flex; align-items: center; gap: 7px; }
 .hero .meta .linkish { color: var(--ink-2); }
+.team-name-form { display: flex; align-items: end; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.team-name-form label { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
+.team-name-form input { min-width: 220px; }
 .pagetabs { display: flex; gap: 28px; margin-top: 22px; border-bottom: 1px solid var(--border); }
 .pagetabs button { border: 0; border-radius: 0; background: none !important; padding: 12px 0; margin-bottom: -1px; font-size: 13.5px; font-weight: 500;
   color: var(--muted); border-bottom: 2px solid transparent; display: inline-flex; align-items: center; gap: 7px; }
@@ -493,6 +539,7 @@ main { max-width: 1312px; margin: 0 auto; padding: 24px 24px 64px; }
 @media (max-width: 1100px) { .match-grid, .match-grid.review { grid-template-columns: 1fr; } }
 .video-wrap { padding: 0 18px 18px; }
 .video-wrap .player { border-radius: 10px; }
+.half-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 
 /* team stats: the better side's number sits in its kit colour */
 .stat-legend { display: flex; justify-content: space-between; padding: 0 18px 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
@@ -543,9 +590,10 @@ main { max-width: 1312px; margin: 0 auto; padding: 24px 24px 64px; }
 .dz-form { display: grid; grid-template-columns: 1fr 2fr 180px auto; gap: 14px; align-items: end; }
 .dz-form label { display: grid; gap: 5px; font-size: 12px; color: var(--ink-2); }
 .dz-form input { width: 100%; min-width: 0; padding: 7px 9px; }
+.dz-form .dz-acta { grid-column: 1 / -1; }
 .dz-file { display: grid; gap: 2px; font-size: 13px; padding-bottom: 6px; min-width: 0; }
 .dz-file b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dz-actions { display: flex; gap: 8px; }
+.dz-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
 .dz-sending { display: grid; gap: 10px; }
 .bar { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 3px; background: var(--ink); transition: width .6s ease; }

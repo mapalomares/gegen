@@ -41,7 +41,8 @@ def export(out: Path, ids: list[int], titles: dict[int, str] | None = None):
         m["media"] = [k for k in SHOW if k in m["media"]]
         m["title"] = titles.get(mid, m["title"])
         save(out, f"/api/matches/{mid}", json.dumps(m).encode())
-        for url in (f"/api/matches/{mid}/events", f"/api/matches/{mid}/report.pdf", f"/api/matches/{mid}/report.xlsx"):
+        for url in (f"/api/matches/{mid}/events", f"/api/matches/{mid}/events?include_break=true",
+                    f"/api/matches/{mid}/report.pdf", f"/api/matches/{mid}/report.xlsx"):
             save(out, url, get(url).content)
         for k in range(math.ceil(m["duration_min"]) + 1):
             url = f"/api/matches/{mid}/tracking?t0={k * 60}&t1={(k + 1) * 60}"

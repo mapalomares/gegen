@@ -10,7 +10,7 @@ const ROWS: [string, string][] = [
 const sameTeams = (a: string[], b: string[]) => [...a].sort().join('|') === [...b].sort().join('|')
 
 /** Other analyses of the same match (e.g. "· new ball detector"), stat by stat next to this one. */
-export default function Compare({ m }: { m: Match }) {
+export default function Compare({ m, sides }: { m: Match; sides: [number, number] }) {
   const [others, setOthers] = useState<MatchSummary[]>([])
   const [pick, setPick] = useState<number | null>(null)
   const [o, setO] = useState<Match | null>(null)
@@ -23,6 +23,7 @@ export default function Compare({ m }: { m: Match }) {
   useEffect(() => { setO(null); if (pick !== null) api.match(pick).then(setO).catch(() => {}) }, [pick])
   if (!others.length) return null
   const other = (side: number) => o?.teams.find(t => t.name === m.teams[side].name)
+  const teams = sides.map(side => m.teams[side])
   return (
     <div className="versions">
       <div className="map-head">
@@ -34,14 +35,14 @@ export default function Compare({ m }: { m: Match }) {
       {!o ? <p className="muted small">Loading…</p> : (
         <table>
           <thead>
-            <tr><th />{m.teams.map(t => <th key={t.side} colSpan={2}><i className="swatch" style={{ background: teamVar(t.side) }} />{t.name}</th>)}</tr>
-            <tr><th />{m.teams.map(t => [<th key={`a${t.side}`}>this</th>, <th key={`b${t.side}`}>other</th>])}</tr>
+            <tr><th />{teams.map(t => <th key={t.side} colSpan={2}><i className="swatch" style={{ background: teamVar(t.side) }} />{t.name}</th>)}</tr>
+            <tr><th />{teams.map(t => [<th key={`a${t.side}`}>this</th>, <th key={`b${t.side}`}>other</th>])}</tr>
           </thead>
           <tbody>
             {ROWS.filter(([k]) => k in m.teams[0].stats).map(([k, label]) => (
               <tr key={k}>
                 <td className="lbl">{label}</td>
-                {m.teams.map(t => {
+                {teams.map(t => {
                   const a = t.stats[k], b = other(t.side)?.stats[k]
                   return [<td key={`a${t.side}`}>{String(a ?? '–')}</td>,
                           <td key={`b${t.side}`} className={String(a) !== String(b) ? 'diff' : 'ink-2'}>{String(b ?? '–')}</td>]
@@ -50,7 +51,7 @@ export default function Compare({ m }: { m: Match }) {
             ))}
             <tr>
               <td className="lbl">Shots you reviewed</td>
-              {m.teams.map(t => {
+              {teams.map(t => {
                 const n = (x: Match, side?: number) => x.shots.filter(s => s.side === side && s.review).length
                 return [<td key={`a${t.side}`}>{n(m, t.side)}</td>, <td key={`b${t.side}`} className="ink-2">{n(o, other(t.side)?.side)}</td>]
               })}
